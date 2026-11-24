@@ -15,6 +15,8 @@ export interface SSHHost {
   agentForwarding?: boolean;
   /** Port forwards opened together with every terminal session to this host. */
   portForwards?: PortForward[];
+  /** Start the remote shell with Wayterm's shell integration (OSC 7/133); opt-in, uses an exec channel. */
+  shellIntegration?: boolean;
 }
 
 /** local = ssh -L, remote = ssh -R, dynamic = ssh -D (SOCKS5). */
@@ -96,6 +98,8 @@ export interface SSHSession {
   serialConfig?: SerialConfig;
   connected: boolean;
   title: string;
+  /** Set by a manual rename: titles reported by the shell (OSC 0/2) no longer replace it. */
+  titleLocked?: boolean;
 }
 
 export interface RemoteFileItem {
@@ -190,6 +194,17 @@ export interface TerminalSettings {
   restoreSessions: boolean;
   /** Reconnect SSH sessions automatically after an unexpected disconnect. */
   autoReconnect: boolean;
+  /** Also restore the terminal contents (scrollback) of restored tabs. */
+  restoreScrollback: boolean;
+  /** Inject shell integration (OSC 7/133) into local zsh/bash/fish sessions. */
+  shellIntegration: boolean;
+  /** Show titles set by the shell (OSC 0/2) in tabs that were not renamed manually. */
+  useServerTitle: boolean;
+  /** Let programs write to the clipboard via OSC 52 (reading is never allowed). */
+  allowOsc52: boolean;
+  /** Notify when a command running at least `longCommandSeconds` ends in a background tab or unfocused window. */
+  notifyLongCommands: boolean;
+  longCommandSeconds: number;
 }
 
 export interface CommandSnippet {

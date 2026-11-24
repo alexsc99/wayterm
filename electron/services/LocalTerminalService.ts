@@ -2,9 +2,26 @@ import fs from 'fs';
 import path from 'path';
 import os from 'os';
 import * as pty from 'node-pty';
-import { WebContents } from 'electron';
+import { app, WebContents } from 'electron';
 import { FlowController } from './FlowControl';
 import { sessionLog } from './SessionLogService';
+import { prepareLocalShell, type ShellLaunch } from './shellIntegration';
+
+export interface LocalSpawnOptions {
+  /** Inject OSC 7/133 shell integration (zsh, bash, fish). */
+  shellIntegration?: boolean;
+  /** Absolute start directory; ignored unless it is an existing directory. */
+  cwd?: string;
+}
+
+function resolveStartDirectory(cwd: string | undefined, home: string): string {
+  if (typeof cwd !== 'string' || !path.isAbsolute(cwd)) return home;
+  try {
+    return fs.statSync(cwd).isDirectory() ? cwd : home;
+  } catch {
+    return home;
+  }
+}
 
 interface TerminalSession {
   process: pty.IPty;
@@ -95,7 +112,8 @@ export class LocalTerminalService {
     sessionId: string,
     cols: number,
     rows: number,
-    webContents: WebContents
+    webContents: WebContents,
+    options: LocalSpawnOptions = {}
   ): boolean {
     if (this.terminals.has(sessionId)) {
       this.kill(sessionId);
@@ -106,18 +124,34 @@ export class LocalTerminalService {
     const shell = process.env.SHELL || '/bin/zsh';
     const home = process.env.HOME || os.homedir();
 
+    let integration: ShellLaunch | null = null;
+    if (options.shellIntegration) {
+      try {
+        integration = prepareLocalShell(shell, path.join(app.getPath('userData'), 'shell-integration'), process.env);
+      } catch (err) {
+        // Unwritable integration directory: start the shell without integration.
+        console.warn('Shell-Integration nicht verfügbar:', err);
+      }
+    }
+
+    // When Wayterm is started from another terminal, its identity must not leak into our shells
+    // (e.g. /etc/zshrc_Apple_Terminal would run session save/restore keyed to that terminal).
+    const { TERM_PROGRAM: _program, TERM_PROGRAM_VERSION: _version, TERM_SESSION_ID: _sessionId, ...inheritedEnv } = process.env;
+
     let ptyProcess: pty.IPty;
     try {
-      ptyProcess = pty.spawn(shell, ['--login'], {
+      ptyProcess = pty.spawn(shell, integration?.args ?? ['--login'], {
         name: 'xterm-256color',
         cols: cols || 80,
         rows: rows || 24,
-        cwd: home,
+        cwd: resolveStartDirectory(options.cwd, home),
         env: {
           CLICOLOR: '1',
-          ...process.env,
+          ...inheritedEnv,
+          ...integration?.env,
           TERM: 'xterm-256color',
           COLORTERM: 'truecolor',
+          TERM_PROGRAM: 'Wayterm',
         },
       });
     } catch (err: unknown) {

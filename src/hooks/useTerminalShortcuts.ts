@@ -1,6 +1,13 @@
 import React, { useEffect } from 'react';
 import type { Terminal } from '@xterm/xterm';
 import type { Pane, SplitLayout, Workspace } from '../components/terminal/model';
+import { neighborPane, type PaneDirection } from '../components/terminal/workspace';
+
+const ARROW_DIRECTIONS: Record<string, PaneDirection> = { ArrowLeft: 'left', ArrowRight: 'right', ArrowUp: 'up', ArrowDown: 'down' };
+
+/** macOS text navigation mapped to readline/zle sequences (as in iTerm's "natural text editing"). */
+const CMD_TEXT_KEYS: Record<string, string> = { ArrowLeft: '\x01', ArrowRight: '\x05', Backspace: '\x15' };
+const ALT_TEXT_KEYS: Record<string, string> = { ArrowLeft: '\x1bb', ArrowRight: '\x1bf' };
 
 type FontSizeUpdate = (updater: number | ((prev: number) => number)) => void;
 
@@ -20,13 +27,64 @@ export interface TerminalKeyActions {
   closeSearchOverlay: () => void;
   isSearchOpenRef: React.MutableRefObject<boolean>;
   setFontSize: FontSizeUpdate;
+  /** Scrolls to the previous (-1) / next (+1) shell prompt; false without shell integration. */
+  jumpToPrompt: (sessionId: string, direction: -1 | 1) => boolean;
+  copyLastOutput: (sessionId: string) => void;
+  sendPassword: (sessionId: string) => void;
+  openCommandEditor: () => void;
 }
 
-/** macOS native keybinding handling for one xterm instance (attachCustomKeyEventHandler). */
-export function createTerminalKeyHandler(term: Terminal, sessionId: string, actions: TerminalKeyActions) {
+/** macOS native keybinding handling for one xterm instance (attachCustomKeyEventHandler); actions are read at key time. */
+export function createTerminalKeyHandler(term: Terminal, sessionId: string, actionsRef: { readonly current: TerminalKeyActions }) {
   return (e: KeyboardEvent) => {
     if (e.type !== 'keydown') return true;
+    const actions = actionsRef.current;
     if (actions.switchSessionByKey(e)) return false;
+
+    // Cmd+Left/Right/Backspace, Alt+Left/Right: line start/end, delete line, word jumps
+    const plainModifiers = !e.shiftKey && !e.ctrlKey;
+    const textKey = plainModifiers && e.metaKey && !e.altKey
+      ? CMD_TEXT_KEYS[e.code]
+      : plainModifiers && e.altKey && !e.metaKey ? ALT_TEXT_KEYS[e.code] : undefined;
+    if (textKey) {
+      e.preventDefault();
+      term.input(textKey, true);
+      return false;
+    }
+
+    // Cmd+Up/Down: previous/next prompt (shell integration), otherwise top/bottom of the scrollback
+    if (plainModifiers && e.metaKey && !e.altKey && (e.code === 'ArrowUp' || e.code === 'ArrowDown')) {
+      e.preventDefault();
+      const direction = e.code === 'ArrowUp' ? -1 : 1;
+      if (!actions.jumpToPrompt(sessionId, direction)) {
+        if (direction < 0) term.scrollToTop();
+        else term.scrollToBottom();
+      }
+      return false;
+    }
+
+    // Cmd+Shift+A: copy the output of the last command
+    if (e.metaKey && e.shiftKey && !e.altKey && e.code === 'KeyA') {
+      e.preventDefault();
+      actions.copyLastOutput(sessionId);
+      return false;
+    }
+
+    // Cmd+Alt+P: send the stored password of the SSH host (e.g. at a sudo prompt)
+    if (e.metaKey && e.altKey && !e.shiftKey && e.code === 'KeyP') {
+      e.preventDefault();
+      e.stopPropagation();
+      actions.sendPassword(sessionId);
+      return false;
+    }
+
+    // Cmd+E: command editor
+    if (e.metaKey && !e.altKey && !e.shiftKey && e.code === 'KeyE') {
+      e.preventDefault();
+      e.stopPropagation();
+      actions.openCommandEditor();
+      return false;
+    }
 
     // Cmd+Shift+P: Open Command Palette
     if (e.metaKey && e.shiftKey && e.code === 'KeyP') {
@@ -44,19 +102,23 @@ export function createTerminalKeyHandler(term: Terminal, sessionId: string, acti
       return false;
     }
 
-    // Cmd+Alt+Arrows: Switch focus between split panes
-    if (
-      e.metaKey &&
-      e.altKey &&
-      (e.code === 'ArrowLeft' || e.code === 'ArrowRight' || e.code === 'ArrowUp' || e.code === 'ArrowDown')
-    ) {
-      if (actions.workspaceRef.current.layout !== 'single') {
-        e.preventDefault();
-        e.stopPropagation();
-        const targetPane: Pane = e.code === 'ArrowLeft' || e.code === 'ArrowUp' ? 0 : 1;
-        actions.focusPane(targetPane);
-        return false;
-      }
+    // Cmd+Alt+G: 2x2 grid
+    if (e.metaKey && e.altKey && !e.shiftKey && e.code === 'KeyG') {
+      e.preventDefault();
+      e.stopPropagation();
+      actions.changeLayout('grid');
+      return false;
+    }
+
+    // Cmd+Alt+Arrows: Move focus to the neighbouring split pane
+    const direction = ARROW_DIRECTIONS[e.code];
+    if (e.metaKey && e.altKey && direction && actions.workspaceRef.current.layout !== 'single') {
+      e.preventDefault();
+      e.stopPropagation();
+      const workspace = actions.workspaceRef.current;
+      const targetPane = neighborPane(workspace, workspace.focused, direction);
+      if (targetPane !== null) actions.focusPane(targetPane);
+      return false;
     }
 
     // Cmd+C: Copy if selection exists, otherwise let it pass
@@ -169,6 +231,11 @@ export function useTerminalShortcuts(isVisible: boolean, actions: GlobalShortcut
       if (e.metaKey && !e.altKey && e.code === 'KeyD') {
         e.preventDefault();
         actions.changeLayout(e.shiftKey ? 'rows' : 'columns');
+        return;
+      }
+      if (e.metaKey && e.altKey && !e.shiftKey && e.code === 'KeyG') {
+        e.preventDefault();
+        actions.changeLayout('grid');
         return;
       }
       if (e.metaKey && e.code === 'KeyF') {

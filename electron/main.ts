@@ -10,6 +10,7 @@ import { LocalTerminalService } from './services/LocalTerminalService';
 import { sessionLog, DEFAULT_LOG_DIRECTORY } from './services/SessionLogService';
 import { SerialService } from './services/SerialService';
 import { HostKeyVerifier } from './services/HostKeyVerifier';
+import { ScrollbackStore } from './services/ScrollbackStore';
 
 // The app was called "putty-plus" before the rename to Wayterm. Electron derives the user-data folder,
 // the log folder and the Keychain entry that protects stored passwords ("<name> Safe Storage") from this
@@ -24,6 +25,7 @@ let sshService: SSHService;
 let sftpService: SFTPService;
 let localTerminalService: LocalTerminalService;
 let serialService: SerialService;
+let scrollbackStore: ScrollbackStore;
 function resolvePreloadPath(): string {
   const candidates = [
     path.join(__dirname, 'preload.js'),
@@ -320,8 +322,11 @@ function registerIpcHandlers() {
   });
 
   // Local Terminal (PTY / zsh on macOS)
-  ipcMain.handle('pty:connect', (event, { sessionId, cols, rows }) => {
-    return localTerminalService.spawn(sessionId, cols, rows, event.sender);
+  ipcMain.handle('pty:connect', (event, { sessionId, cols, rows, options }) => {
+    return localTerminalService.spawn(sessionId, cols, rows, event.sender, {
+      shellIntegration: options?.shellIntegration === true,
+      cwd: typeof options?.cwd === 'string' ? options.cwd : undefined,
+    });
   });
   ipcMain.on('pty:write', (_, { sessionId, data }) => {
     localTerminalService.write(sessionId, data);
@@ -334,10 +339,12 @@ function registerIpcHandlers() {
   });
 
   // SSH Terminal
-  ipcMain.handle('ssh:connect', async (event, { sessionId, host, cols, rows }) => {
+  ipcMain.handle('ssh:connect', async (event, { sessionId, host, cols, rows, options }) => {
     const targetWin = BrowserWindow.fromWebContents(event.sender) || win;
     if (!targetWin) throw new Error('Hauptfenster nicht verfügbar');
-    return await sshService.connect(sessionId, host, cols, rows, targetWin);
+    return await sshService.connect(sessionId, host, cols, rows, targetWin, {
+      cwd: typeof options?.cwd === 'string' ? options.cwd : undefined,
+    });
   });
   ipcMain.on('ssh:write', (_, { sessionId, data }) => {
     sshService.write(sessionId, data);
@@ -427,6 +434,24 @@ function registerIpcHandlers() {
     platform: process.platform,
     arch: process.arch,
   }));
+  ipcMain.on('window:focus', (event) => {
+    const target = BrowserWindow.fromWebContents(event.sender);
+    if (!target) return;
+    if (target.isMinimized()) target.restore();
+    target.show();
+    target.focus();
+  });
+  // Scrollback of open tabs: written synchronously from beforeunload, consumed once on restore.
+  ipcMain.on('scrollback:replaceAll', (event, snapshots: unknown) => {
+    try {
+      scrollbackStore.replaceAll(snapshots);
+      event.returnValue = true;
+    } catch (err) {
+      logMainError('scrollback:replaceAll', err instanceof Error ? err.message : String(err));
+      event.returnValue = false;
+    }
+  });
+  ipcMain.handle('scrollback:take', (_, id: unknown) => scrollbackStore.take(id));
   // Native window chrome follows the renderer's app theme (traffic lights, resize background).
   ipcMain.on('window:setAppearance', (event, appearance: { mode?: unknown; backgroundColor?: unknown }) => {
     const { mode, backgroundColor } = appearance ?? {};
@@ -559,6 +584,7 @@ if (app) {
     sshService = new SSHService(hostKeyVerifier, resolveHosts);
     sftpService = new SFTPService(hostKeyVerifier, resolveHosts);
     localTerminalService = new LocalTerminalService();
+    scrollbackStore = new ScrollbackStore(path.join(app.getPath('userData'), 'scrollback'));
     serialService = new SerialService();
     registerIpcHandlers();
     createWindow();

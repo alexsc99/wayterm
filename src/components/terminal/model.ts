@@ -1,5 +1,7 @@
 import type { Terminal } from '@xterm/xterm';
 import type { FitAddon } from '@xterm/addon-fit';
+import type { SerializeAddon } from '@xterm/addon-serialize';
+import type { ShellIntegrationTracker } from './shellIntegration';
 
 export type TerminalNoticeTone = 'info' | 'warning' | 'error' | 'success';
 
@@ -7,6 +9,22 @@ export type TerminalNoticeTone = 'info' | 'warning' | 'error' | 'success';
 export interface TerminalBridge {
   writeNotice: (sessionId: string, text: string, tone?: TerminalNoticeTone) => void;
   getSize: (sessionId: string) => { cols: number; rows: number } | null;
+  /** Buffer contents incl. scrollback as escape sequences, or null if the terminal is unknown/empty. */
+  serialize: (sessionId: string) => string | null;
+  /** Writes a snapshot produced by `serialize` (restored scrollback). */
+  writeSnapshot: (sessionId: string, data: string) => void;
+  /** Working directory last reported by the shell (OSC 7). */
+  getCwd: (sessionId: string) => string | null;
+}
+
+/** Live facts the shell reported about a session. */
+export interface SessionMeta {
+  /** Working directory (OSC 7). */
+  cwd?: string;
+  /** Window title (OSC 0/2). */
+  title?: string;
+  /** Shell integration marks (OSC 133) were received. */
+  shellIntegration?: boolean;
 }
 
 export interface SessionReconnectState {
@@ -17,9 +35,41 @@ export interface SessionReconnectState {
   delaySeconds?: number;
 }
 
-export type SplitLayout = 'single' | 'columns' | 'rows';
-export type Pane = 0 | 1;
-export type PaneSessions = [string | null, string | null];
+export type SplitLayout = 'single' | 'columns' | 'rows' | 'columns3' | 'grid';
+/** Row-major pane index within the layout grid. */
+export type Pane = number;
+/** One entry per pane of the layout: `panes.length === paneCount(layout)`. */
+export type PaneSessions = (string | null)[];
+
+/** Grid shape of every layout; pane indices run row-major over it. */
+export const LAYOUT_GRID: Readonly<Record<SplitLayout, { readonly cols: number; readonly rows: number }>> = {
+  single: { cols: 1, rows: 1 },
+  columns: { cols: 2, rows: 1 },
+  rows: { cols: 1, rows: 2 },
+  columns3: { cols: 3, rows: 1 },
+  grid: { cols: 2, rows: 2 },
+};
+
+export const paneCount = (layout: SplitLayout) => LAYOUT_GRID[layout].cols * LAYOUT_GRID[layout].rows;
+
+export type DividerAxis = 'columns' | 'rows';
+
+/** One draggable boundary: `index` counts the boundaries along its axis. */
+export interface DividerHandle {
+  axis: DividerAxis;
+  index: number;
+}
+
+export interface SplitDividerModel extends DividerHandle {
+  /** Number of panes along the axis. */
+  count: number;
+  /** Boundary position and its allowed range as fractions of the space left after the dividers. */
+  value: number;
+  low: number;
+  high: number;
+  /** CSS offset (left for column boundaries, top for row boundaries). */
+  offset: string;
+}
 
 export interface Workspace {
   layout: SplitLayout;
@@ -30,6 +80,8 @@ export interface Workspace {
 export interface TerminalInstance {
   term: Terminal;
   fit: FitAddon;
+  serialize: SerializeAddon;
+  shell: ShellIntegrationTracker;
 }
 
 export const describeReconnect = (state: SessionReconnectState) =>

@@ -6,6 +6,7 @@ import { FlowController } from './FlowControl';
 import { sessionLog } from './SessionLogService';
 import { connectSsh, HostResolver, SshLink } from './SshConnection';
 import { PortForwardSet } from './PortForwardService';
+import { remoteBootstrapCommand } from './shellIntegration';
 
 interface ActiveSession {
   link: SshLink;
@@ -82,7 +83,8 @@ export class SSHService {
     host: SSHHost,
     cols: number,
     rows: number,
-    window: BrowserWindow
+    window: BrowserWindow,
+    options: { cwd?: string } = {}
   ): Promise<boolean> {
     this.disconnect(sessionId);
 
@@ -118,10 +120,18 @@ export class SSHService {
       controller.signal.addEventListener('abort', onAbort, { once: true });
       client.once('close', onEarlyClose);
       if (controller.signal.aborted) onAbort();
-      client.shell({ term: 'xterm-256color', cols: dims.cols, rows: dims.rows }, (err, channel) => {
+      const pty = { term: 'xterm-256color', cols: dims.cols, rows: dims.rows };
+      const onChannel = (err: Error | undefined, channel: ClientChannel): void => {
         if (err) rejectShell(err);
         else resolveShell(channel);
-      });
+      };
+      // Shell integration needs control over the startup files, which only an exec channel offers.
+      if (host.shellIntegration) {
+        const cwd = typeof options.cwd === 'string' && options.cwd.startsWith('/') ? options.cwd : undefined;
+        client.exec(remoteBootstrapCommand(cwd), { pty }, onChannel);
+      } else {
+        client.shell(pty, onChannel);
+      }
       let stream: ClientChannel;
       try {
         stream = await shellReady;

@@ -1,3 +1,11 @@
+import {
+  compileHighlightRules,
+  findRuleMatches,
+  getHighlightStyle,
+  type CompiledHighlightRule,
+  type HighlightRule,
+} from './highlightRules';
+
 // Single-pass token regex for uncolored terminal output.
 // Priority order prevents sub-matches inside URLs, MACs, IPs, dates, or file paths.
 const TOKEN_REGEX = new RegExp(
@@ -29,11 +37,14 @@ const TOKEN_REGEX = new RegExp(
 // Case-sensitive uppercase-only tokens where lowercase in English prose should not trigger
 const CASE_SENSITIVE_UPPER = new Set(['ok', 'up', 'yes', 'true', 'down', 'err', 'dead']);
 
+export type HighlightTriggerHandler = (rule: HighlightRule, match: string) => void;
+
 /**
  * Stateful per-session stream highlighter:
  * - Preserves existing ANSI colors (e.g. `ls --color`, `git`, themed prompts)
  * - Automatically bypasses Alternate Screen Buffer TUI apps (`vim`, `nano`, `htop`, `less`)
  * - Safely decodes streaming UTF-8 binary buffers and handles split ANSI escape sequences
+ * - Applies user highlight rules (priority over built-in tokens) and fires notify triggers
  */
 export class SyntaxHighlighterSession {
   private decoder = new TextDecoder('utf-8');
@@ -43,6 +54,26 @@ export class SyntaxHighlighterSession {
   private hasExplicitBg = false;
   private isBold = false;
   private isReverse = false;
+  private compiledRules: CompiledHighlightRule[] = [];
+  private notifyRules: CompiledHighlightRule[] = [];
+  private onTrigger: HighlightTriggerHandler | null;
+  // Per-process() trigger bookkeeping.
+  private firedRules = new Set<CompiledHighlightRule>();
+  private pendingTriggers: Array<{ rule: HighlightRule; match: string }> = [];
+
+  constructor(options?: { onTrigger?: HighlightTriggerHandler }) {
+    this.onTrigger = options?.onTrigger ?? null;
+  }
+
+  /** Replaces the custom rules; disabled and invalid rules are skipped. */
+  public setRules(rules: readonly HighlightRule[]): void {
+    this.compiledRules = compileHighlightRules(rules);
+    this.notifyRules = this.compiledRules.filter((c) => c.rule.notify);
+  }
+
+  public setTriggerHandler(handler: HighlightTriggerHandler | null): void {
+    this.onTrigger = handler;
+  }
 
   public decodeChunk(chunk: string | Uint8Array): string {
     if (typeof chunk === 'string') {
@@ -66,6 +97,7 @@ export class SyntaxHighlighterSession {
 
     const input = this.pendingEscape ? this.pendingEscape + text : text;
     this.pendingEscape = '';
+    this.firedRules.clear();
 
     // Even when highlighting is disabled, track AltScreen / SGR state lightly
     // so toggling the colour mode mid-session behaves accurately.
@@ -83,7 +115,7 @@ export class SyntaxHighlighterSession {
       // Flush plain text preceding ESC
       if (i > plainStart) {
         const plain = input.slice(plainStart, i);
-        out += this.shouldHighlight() && enabled ? this.highlightPlain(plain) : plain;
+        out += this.emitPlain(plain, enabled);
       }
 
       if (i + 1 >= len) {
@@ -201,11 +233,47 @@ export class SyntaxHighlighterSession {
     }
 
     if (plainStart < len) {
-      const tail = input.slice(plainStart, len);
-      out += this.shouldHighlight() && enabled ? this.highlightPlain(tail) : tail;
+      out += this.emitPlain(input.slice(plainStart, len), enabled);
+    }
+
+    if (this.pendingTriggers.length > 0) {
+      const triggers = this.pendingTriggers;
+      this.pendingTriggers = [];
+      for (const t of triggers) {
+        try {
+          this.onTrigger?.(t.rule, t.match);
+        } catch (err) {
+          console.error('Highlight trigger handler failed', err);
+        }
+      }
     }
 
     return out;
+  }
+
+  private emitPlain(plain: string, enabled: boolean): string {
+    // Triggers ignore `enabled` and explicit colours but not the alternate screen
+    // (full-screen TUIs redraw constantly and would spam notifications).
+    // Only plain segments of one chunk are scanned: matches split across chunk
+    // boundaries or interrupted by escape sequences are missed.
+    if (this.onTrigger && this.notifyRules.length > 0 && !this.inAltScreen) {
+      this.collectTriggers(plain);
+    }
+    return enabled && this.shouldHighlight() ? this.highlightPlain(plain) : plain;
+  }
+
+  private collectTriggers(plain: string): void {
+    for (const compiled of this.notifyRules) {
+      if (this.firedRules.has(compiled)) continue;
+      const { regex } = compiled;
+      regex.lastIndex = 0;
+      let m: RegExpExecArray | null;
+      while ((m = regex.exec(plain)) !== null && m[0].length === 0) regex.lastIndex++;
+      if (m) {
+        this.firedRules.add(compiled);
+        this.pendingTriggers.push({ rule: compiled.rule, match: m[0] });
+      }
+    }
   }
 
   private shouldHighlight(): boolean {
@@ -291,66 +359,113 @@ export class SyntaxHighlighterSession {
   }
 
   private highlightPlain(segment: string): string {
-    // Fast skip for tiny single-char keystroke echoes or pure whitespace/control chars
-    if (segment.length < 2) return segment;
-
     const boldReset = this.isBold ? '' : ';22';
+    const custom = this.compiledRules.length > 0 ? findRuleMatches(segment, this.compiledRules) : [];
 
-    return segment.replace(TOKEN_REGEX, (match, ...args) => {
-      const groups = args[args.length - 1] as Record<string, string | undefined>;
-      const fullStr = args[args.length - 2] as string;
-      const offset = args[args.length - 3] as number;
-      const lower = match.toLowerCase();
-      const isTableColumn =
-        offset >= 2 &&
-        (fullStr[offset - 1] === ' ' || fullStr[offset - 1] === '\t') &&
-        (fullStr[offset - 2] === ' ' || fullStr[offset - 2] === '\t');
+    if (custom.length === 0) {
+      // Fast skip for tiny single-char keystroke echoes (no built-in token is that short)
+      if (segment.length < 2) return segment;
+      return segment.replace(TOKEN_REGEX, (match, ...args) =>
+        this.renderBuiltin(
+          match,
+          args[args.length - 1] as Record<string, string | undefined>,
+          segment,
+          args[args.length - 3] as number,
+          boldReset
+        )
+      );
+    }
 
-      if (groups.url !== undefined) {
-        return `\x1b[4;96m${match}\x1b[24;39m`;
+    // Merge custom matches with built-in tokens; built-ins overlapping a custom match are dropped.
+    let out = '';
+    let pos = 0;
+    let ci = 0;
+    const emitCustomUntil = (limit: number) => {
+      while (ci < custom.length && custom[ci].end <= limit) {
+        const { start, end, rule } = custom[ci++];
+        const style = getHighlightStyle(rule.style);
+        const open = rule.bold ? `\x1b[1m${style.open}` : style.open;
+        const close = rule.bold && !this.isBold ? `${style.close}\x1b[22m` : style.close;
+        out += segment.slice(pos, start) + open + segment.slice(start, end) + close;
+        pos = end;
       }
-      if (groups.mac !== undefined) {
-        return `\x1b[95m${match}\x1b[39m`;
+    };
+
+    TOKEN_REGEX.lastIndex = 0;
+    let m: RegExpExecArray | null;
+    while ((m = TOKEN_REGEX.exec(segment)) !== null) {
+      const start = m.index;
+      const end = start + m[0].length;
+      if (end === start) {
+        TOKEN_REGEX.lastIndex++;
+        continue;
       }
-      if (groups.ipv4 !== undefined) {
-        return `\x1b[96m${match}\x1b[39m`;
+      emitCustomUntil(start);
+      if (ci < custom.length && custom[ci].start < end) continue;
+      out += segment.slice(pos, start) + this.renderBuiltin(m[0], m.groups ?? {}, segment, start, boldReset);
+      pos = end;
+    }
+    emitCustomUntil(segment.length);
+    return out + segment.slice(pos);
+  }
+
+  private renderBuiltin(
+    match: string,
+    groups: Record<string, string | undefined>,
+    fullStr: string,
+    offset: number,
+    boldReset: string
+  ): string {
+    const lower = match.toLowerCase();
+    const isTableColumn =
+      offset >= 2 &&
+      (fullStr[offset - 1] === ' ' || fullStr[offset - 1] === '\t') &&
+      (fullStr[offset - 2] === ' ' || fullStr[offset - 2] === '\t');
+
+    if (groups.url !== undefined) {
+      return `\x1b[4;96m${match}\x1b[24;39m`;
+    }
+    if (groups.mac !== undefined) {
+      return `\x1b[95m${match}\x1b[39m`;
+    }
+    if (groups.ipv4 !== undefined) {
+      return `\x1b[96m${match}\x1b[39m`;
+    }
+    if (groups.datetime !== undefined) {
+      return `\x1b[94m${match}\x1b[39m`;
+    }
+    if (groups.path !== undefined) {
+      return `\x1b[35m${match}\x1b[39m`;
+    }
+    if (groups.error !== undefined) {
+      if (
+        CASE_SENSITIVE_UPPER.has(lower) &&
+        match !== match.toUpperCase() &&
+        !(lower === 'down' && isTableColumn)
+      ) {
+        return match;
       }
-      if (groups.datetime !== undefined) {
-        return `\x1b[94m${match}\x1b[39m`;
+      return `\x1b[1;91m${match}\x1b[39${boldReset}m`;
+    }
+    if (groups.warn !== undefined) {
+      return `\x1b[1;93m${match}\x1b[39${boldReset}m`;
+    }
+    if (groups.success !== undefined) {
+      if (
+        CASE_SENSITIVE_UPPER.has(lower) &&
+        match !== match.toUpperCase() &&
+        !(lower === 'up' && isTableColumn)
+      ) {
+        return match;
       }
-      if (groups.path !== undefined) {
-        return `\x1b[35m${match}\x1b[39m`;
-      }
-      if (groups.error !== undefined) {
-        if (
-          CASE_SENSITIVE_UPPER.has(lower) &&
-          match !== match.toUpperCase() &&
-          !(lower === 'down' && isTableColumn)
-        ) {
-          return match;
-        }
-        return `\x1b[1;91m${match}\x1b[39${boldReset}m`;
-      }
-      if (groups.warn !== undefined) {
-        return `\x1b[1;93m${match}\x1b[39${boldReset}m`;
-      }
-      if (groups.success !== undefined) {
-        if (
-          CASE_SENSITIVE_UPPER.has(lower) &&
-          match !== match.toUpperCase() &&
-          !(lower === 'up' && isTableColumn)
-        ) {
-          return match;
-        }
-        return `\x1b[1;92m${match}\x1b[39${boldReset}m`;
-      }
-      if (groups.proto !== undefined) {
-        return `\x1b[36m${match}\x1b[39m`;
-      }
-      if (groups.metric !== undefined) {
-        return `\x1b[33m${match}\x1b[39m`;
-      }
-      return match;
-    });
+      return `\x1b[1;92m${match}\x1b[39${boldReset}m`;
+    }
+    if (groups.proto !== undefined) {
+      return `\x1b[36m${match}\x1b[39m`;
+    }
+    if (groups.metric !== undefined) {
+      return `\x1b[33m${match}\x1b[39m`;
+    }
+    return match;
   }
 }

@@ -63,6 +63,39 @@ export function saveSnippets(snippets: CommandSnippet[]): void {
   }
 }
 
+export interface SnippetVariable {
+  name: string;
+  defaultValue: string;
+}
+
+// {{name}} or {{name:default}}; anything else (e.g. docker's {{.Names}}) stays literal.
+const PLACEHOLDER_PATTERN = /\{\{\s*([A-Za-z_][A-Za-z0-9_-]*)\s*(?::([^{}]*))?\}\}/g;
+
+export function extractSnippetVariables(command: string): SnippetVariable[] {
+  const variables = new Map<string, { defaultValue: string; hasDefault: boolean }>();
+  for (const match of command.matchAll(PLACEHOLDER_PATTERN)) {
+    const name = match[1];
+    const hasDefault = match[2] !== undefined;
+    const defaultValue = hasDefault ? match[2].trim() : '';
+    const existing = variables.get(name);
+    if (!existing) {
+      variables.set(name, { defaultValue, hasDefault });
+    } else if (!existing.hasDefault && hasDefault) {
+      // The first occurrence that specifies a default wins.
+      variables.set(name, { defaultValue, hasDefault });
+    }
+  }
+  return Array.from(variables, ([name, { defaultValue }]) => ({ name, defaultValue }));
+}
+
+export function fillSnippetTemplate(command: string, values: Record<string, string>): string {
+  const defaults = new Map(extractSnippetVariables(command).map((v) => [v.name, v.defaultValue]));
+  return command.replace(PLACEHOLDER_PATTERN, (_match, name: string) => {
+    const value = Object.prototype.hasOwnProperty.call(values, name) ? values[name] : undefined;
+    return typeof value === 'string' ? value : defaults.get(name) ?? '';
+  });
+}
+
 /**
  * Escapes a local file path for safe insertion into POSIX shells (zsh/bash).
  */

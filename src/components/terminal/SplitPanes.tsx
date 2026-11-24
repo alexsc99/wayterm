@@ -1,7 +1,8 @@
 import React, { useRef, useState } from 'react';
 import { Terminal as TermIcon, Plus, ArrowLeftRight, ArrowUpDown, Maximize2 } from 'lucide-react';
 import type { SSHSession } from '../../types';
-import type { Pane, SplitLayout } from './model';
+import { paneCount } from './model';
+import type { DividerHandle, Pane, SplitDividerModel, SplitLayout } from './model';
 
 const HEADER_BUTTON = 'shrink-0 rounded p-1 text-zinc-400 hover:text-zinc-200 hover:bg-zinc-700 transition-colors cursor-pointer';
 
@@ -40,8 +41,8 @@ export const PaneHeader: React.FC<PaneHeaderProps> = ({
     >
       <span
         aria-hidden="true"
-        className={`shrink-0 w-1.5 h-1.5 rounded-full ${isFocused ? 'bg-blue-500' : 'bg-zinc-600'}`}
-      />
+        className={`shrink-0 min-w-4 h-4 px-1 rounded text-[10px] leading-4 font-medium text-center ${isFocused ? 'bg-blue-600 text-white' : 'bg-zinc-800 text-zinc-400'}`}
+      >{pane + 1}</span>
       <label className="sr-only" htmlFor={`terminal-pane-${pane}`}>Bereich {pane + 1}: Sitzung auswählen</label>
       <select
         id={`terminal-pane-${pane}`}
@@ -54,13 +55,15 @@ export const PaneHeader: React.FC<PaneHeaderProps> = ({
         <option value="" disabled>Sitzung auswählen …</option>
         {sessions.map((session) => <option key={session.id} value={session.id}>{session.title}</option>)}
       </select>
-      <button
-        type="button"
-        aria-label="Bereiche tauschen"
-        title="Bereiche tauschen"
-        onClick={onSwapPanes}
-        className={HEADER_BUTTON}
-      ><SwapIcon className="w-3.5 h-3.5" /></button>
+      {paneCount(layout) === 2 && (
+        <button
+          type="button"
+          aria-label="Bereiche tauschen"
+          title="Bereiche tauschen"
+          onClick={onSwapPanes}
+          className={HEADER_BUTTON}
+        ><SwapIcon className="w-3.5 h-3.5" /></button>
+      )}
       <button
         type="button"
         aria-label="Bereich maximieren (Teilung aufheben)"
@@ -113,7 +116,7 @@ export const EmptyPane: React.FC<EmptyPaneProps> = ({
     {header}
     <div className={`flex-1 min-h-0 flex flex-col items-center justify-center gap-3 p-4 text-center text-zinc-400 ${isFocused ? 'ring-1 ring-inset ring-blue-500/40' : ''}`}>
       <TermIcon className="w-7 h-7 shrink-0 text-blue-400" />
-      <h3 className="text-sm text-zinc-200">{hasSessions ? 'Zweite Sitzung auswählen oder neu öffnen' : 'Keine aktive Terminal-Sitzung'}</h3>
+      <h3 className="text-sm text-zinc-200">{hasSessions ? 'Sitzung auswählen oder neu öffnen' : 'Keine aktive Terminal-Sitzung'}</h3>
       <button type="button" className="text-xs rounded bg-blue-600 hover:bg-blue-500 px-3 py-2 text-white transition-colors cursor-pointer" onClick={(event) => onOpenSessionMenu(event.currentTarget, pane)} aria-label={`Sitzung für Bereich ${pane + 1} öffnen`} aria-haspopup="menu">Neue Sitzung öffnen …</button>
       {!hasSessions && <button type="button" className="text-xs text-blue-400 underline cursor-pointer" onClick={onNewLocalSession}>Lokales Mac-Terminal starten</button>}
     </div>
@@ -121,22 +124,24 @@ export const EmptyPane: React.FC<EmptyPaneProps> = ({
 );
 
 interface SplitDividerProps {
-  layout: SplitLayout;
-  splitRatio: number;
-  bounds: { low: number; high: number };
-  onDrag: (clientX: number, clientY: number) => void;
-  onStep: (key: string, forward: string, shiftKey: boolean) => void;
-  onReset: () => void;
+  divider: SplitDividerModel;
+  onDrag: (handle: DividerHandle, clientX: number, clientY: number) => void;
+  onStep: (handle: DividerHandle, key: string, shiftKey: boolean) => void;
+  /** Spaces all boundaries of the divider's axis evenly. */
+  onReset: (handle: DividerHandle) => void;
   /** A pointer drag has ended (not called for keyboard adjustments). */
   onDragEnd?: () => void;
 }
 
-/** Draggable, keyboard-adjustable separator between the two split panes. */
-export const SplitDivider: React.FC<SplitDividerProps> = ({ layout, splitRatio, bounds, onDrag, onStep, onReset, onDragEnd }) => {
+/** Draggable, keyboard-adjustable separator at one boundary between split panes. */
+export const SplitDivider: React.FC<SplitDividerProps> = ({ divider, onDrag, onStep, onReset, onDragEnd }) => {
   const [dragging, setDragging] = useState(false);
   /** True from a successful pointer capture until the first end event of that drag. */
   const pointerCapturedRef = useRef(false);
-  const isColumns = layout === 'columns';
+  const isColumns = divider.axis === 'columns';
+  const label = divider.count === 2
+    ? 'Terminal-Bereiche aufteilen'
+    : `${isColumns ? 'Spalten' : 'Zeilen'} ${divider.index + 1} und ${divider.index + 2} aufteilen`;
 
   // Pointer-up releases the capture, which fires lostpointercapture as well: report the drag end once.
   const endDrag = (event: React.PointerEvent<HTMLDivElement>) => {
@@ -151,18 +156,18 @@ export const SplitDivider: React.FC<SplitDividerProps> = ({ layout, splitRatio, 
     <div
       role="separator"
       tabIndex={0}
-      aria-label="Terminal-Bereiche aufteilen"
+      aria-label={label}
       aria-orientation={isColumns ? 'vertical' : 'horizontal'}
-      aria-valuemin={Math.round(bounds.low * 100)}
-      aria-valuemax={Math.round(bounds.high * 100)}
-      aria-valuenow={Math.round(splitRatio * 100)}
-      title="Bereiche aufteilen: Ziehen, Pfeiltasten (Home/End) oder Doppelklick zum Zurücksetzen"
+      aria-valuemin={Math.round(divider.low * 100)}
+      aria-valuemax={Math.round(divider.high * 100)}
+      aria-valuenow={Math.round(divider.value * 100)}
+      title={`${label}: Ziehen, Pfeiltasten (Home/End) oder Doppelklick zum Zurücksetzen`}
       className={`group absolute z-20 flex justify-center outline-none transition-colors hover:bg-blue-500/70 focus:bg-blue-500/70 ${isColumns ? 'flex-row' : 'flex-col'} ${dragging ? 'bg-blue-500/70' : ''}`}
       style={{
         touchAction: 'none',
         ...(isColumns
-          ? { top: 0, bottom: 0, width: 6, left: `calc(${splitRatio * 100}% - ${splitRatio * 6}px)`, cursor: 'col-resize' }
-          : { left: 0, right: 0, height: 6, top: `calc(${splitRatio * 100}% - ${splitRatio * 6}px)`, cursor: 'row-resize' }),
+          ? { top: 0, bottom: 0, width: 6, left: divider.offset, cursor: 'col-resize' }
+          : { left: 0, right: 0, height: 6, top: divider.offset, cursor: 'row-resize' }),
       }}
       onPointerDown={(event) => {
         if (event.button !== 0) return;
@@ -174,25 +179,24 @@ export const SplitDivider: React.FC<SplitDividerProps> = ({ layout, splitRatio, 
       }}
       onPointerMove={(event) => {
         if (!event.currentTarget.hasPointerCapture(event.pointerId)) return;
-        onDrag(event.clientX, event.clientY);
+        onDrag(divider, event.clientX, event.clientY);
       }}
       onPointerUp={endDrag}
       onPointerCancel={endDrag}
       onLostPointerCapture={endDrag}
-      onDoubleClick={onReset}
+      onDoubleClick={() => onReset(divider)}
       onKeyDown={(event) => {
         if (event.key === 'Enter') {
           event.preventDefault();
           event.stopPropagation();
-          onReset();
+          onReset(divider);
           return;
         }
-        const backward = isColumns ? 'ArrowLeft' : 'ArrowUp';
-        const forward = isColumns ? 'ArrowRight' : 'ArrowDown';
-        if (![backward, forward, 'Home', 'End'].includes(event.key)) return;
+        const keys = isColumns ? ['ArrowLeft', 'ArrowRight', 'Home', 'End'] : ['ArrowUp', 'ArrowDown', 'Home', 'End'];
+        if (!keys.includes(event.key)) return;
         event.preventDefault();
         event.stopPropagation();
-        onStep(event.key, forward, event.shiftKey);
+        onStep(divider, event.key, event.shiftKey);
       }}
     >
       <span

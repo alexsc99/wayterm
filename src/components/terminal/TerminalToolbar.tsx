@@ -12,11 +12,14 @@ import {
   ArrowLeftRight,
   Square,
   Columns2,
+  Columns3,
+  Grid2x2,
   Rows2,
+  SquareTerminal,
   type LucideIcon,
 } from 'lucide-react';
 import type { SSHHost, SSHSession, SerialConfig } from '../../types';
-import type { SplitLayout } from './model';
+import { paneCount, type SplitLayout } from './model';
 
 const getSerialBadgeText = (config?: SerialConfig) => {
   if (!config) return 'Serial';
@@ -31,6 +34,8 @@ const LAYOUT_OPTIONS: readonly { value: SplitLayout; label: string; Icon: Lucide
   { value: 'single', label: 'Einzelansicht', Icon: Square },
   { value: 'columns', label: 'Nebeneinander teilen (⌘D)', Icon: Columns2 },
   { value: 'rows', label: 'Übereinander teilen (⌘⇧D)', Icon: Rows2 },
+  { value: 'columns3', label: 'Drei Spalten', Icon: Columns3 },
+  { value: 'grid', label: 'Raster 2×2 (⌘⌥G)', Icon: Grid2x2 },
 ];
 
 const NEUTRAL_BUTTON = 'p-1.5 text-xs text-zinc-400 hover:text-zinc-200 hover:bg-zinc-800 rounded-lg transition-colors flex items-center gap-1 border border-transparent hover:border-zinc-700/60 cursor-pointer';
@@ -43,6 +48,8 @@ interface TerminalToolbarProps {
   onChangeLayout: (layout: SplitLayout) => void;
   activeSession: SSHSession | null;
   onOpenSFTPForHost?: (host: SSHHost) => void;
+  /** Remote working directory the SFTP button opens (shell integration). */
+  sftpPath?: string;
   onSerialBreak: () => void;
   copiedBadgeVisible: boolean;
   syntaxHighlighting: boolean;
@@ -53,8 +60,12 @@ interface TerminalToolbarProps {
   isSearchOpen: boolean;
   onOpenSearch: () => void;
   isSplit: boolean;
-  broadcastEnabled: boolean;
+  /** Sessions in the active broadcast group; 0 when broadcast is off. */
+  broadcastCount: number;
+  isBroadcastOpen: boolean;
   onToggleBroadcast: () => void;
+  isCommandEditorOpen: boolean;
+  onToggleCommandEditor: () => void;
   onSwapPanes: () => void;
   onDuplicateSession?: (id: string) => void;
   isSnippetsOpen: boolean;
@@ -71,6 +82,7 @@ export const TerminalToolbar: React.FC<TerminalToolbarProps> = ({
   onChangeLayout,
   activeSession,
   onOpenSFTPForHost,
+  sftpPath,
   onSerialBreak,
   copiedBadgeVisible,
   syntaxHighlighting,
@@ -81,8 +93,11 @@ export const TerminalToolbar: React.FC<TerminalToolbarProps> = ({
   isSearchOpen,
   onOpenSearch,
   isSplit,
-  broadcastEnabled,
+  broadcastCount,
+  isBroadcastOpen,
   onToggleBroadcast,
+  isCommandEditorOpen,
+  onToggleCommandEditor,
   onSwapPanes,
   onDuplicateSession,
   isSnippetsOpen,
@@ -125,7 +140,7 @@ export const TerminalToolbar: React.FC<TerminalToolbarProps> = ({
               type="button"
               onClick={() => onOpenSFTPForHost(activeSession.host!)}
               className="flex items-center gap-1 px-2 py-1 text-xs font-medium text-emerald-400 hover:text-emerald-300 bg-emerald-500/10 hover:bg-emerald-500/20 border border-emerald-500/30 rounded-lg transition-colors cursor-pointer"
-              title="SFTP Dateimanager für diesen Host öffnen"
+              title={sftpPath ? `SFTP Dateimanager in ${sftpPath} öffnen` : 'SFTP Dateimanager für diesen Host öffnen'}
             >
               <span>⇄ SFTP</span>
             </button>
@@ -227,32 +242,46 @@ export const TerminalToolbar: React.FC<TerminalToolbarProps> = ({
             <span className="hidden xl:inline text-[11px] text-zinc-400">⌘F</span>
           </button>
 
-          {/* Split-only actions: broadcast input and pane swap */}
-          {isSplit && (
-            <>
-              <button
-                type="button"
-                onClick={onToggleBroadcast}
-                aria-pressed={broadcastEnabled}
-                aria-label="Broadcast Input: Eingaben an alle sichtbaren Panes gleichzeitig senden"
-                title="Broadcast Input: Eingaben an alle sichtbaren Panes gleichzeitig senden"
-                className={`px-2 py-1 ${TOGGLE_BUTTON} ${
-                  broadcastEnabled ? 'bg-amber-500/20 text-amber-300 border-amber-500/40' : TOGGLE_OFF
-                }`}
-              >
-                <Radio className="w-3.5 h-3.5" />
-                <span className="hidden lg:inline text-[11px]">Broadcast</span>
-              </button>
-              <button
-                type="button"
-                onClick={onSwapPanes}
-                aria-label="Bereiche tauschen"
-                title="Bereiche tauschen"
-                className={NEUTRAL_BUTTON}
-              >
-                <ArrowLeftRight className="w-3.5 h-3.5" />
-              </button>
-            </>
+          {/* Broadcast input to a chosen group of sessions */}
+          <button
+            type="button"
+            onClick={(event) => {
+              event.stopPropagation();
+              onToggleBroadcast();
+            }}
+            aria-pressed={isBroadcastOpen || broadcastCount > 0}
+            aria-label="Broadcast-Eingabe: Sitzungen wählen, die Eingaben gemeinsam erhalten"
+            title={broadcastCount > 0 ? `Broadcast aktiv für ${broadcastCount} Sitzungen` : 'Broadcast-Eingabe: Sitzungen wählen, die Eingaben gemeinsam erhalten'}
+            className={`px-2 py-1 ${TOGGLE_BUTTON} ${
+              broadcastCount > 0 ? 'bg-amber-500/20 text-amber-300 border-amber-500/40' : isBroadcastOpen ? TOGGLE_ON_ACCENT : TOGGLE_OFF
+            }`}
+          >
+            <Radio className="w-3.5 h-3.5" />
+            <span className="hidden lg:inline text-[11px]">{broadcastCount > 0 ? `Broadcast (${broadcastCount})` : 'Broadcast'}</span>
+          </button>
+
+          {/* Command editor */}
+          <button
+            type="button"
+            onClick={onToggleCommandEditor}
+            aria-pressed={isCommandEditorOpen}
+            aria-label="Befehlseditor (⌘E)"
+            title="Befehlseditor: mehrzeilig schreiben, mit ⌘↵ senden (⌘E)"
+            className={`p-1.5 ${TOGGLE_BUTTON} ${isCommandEditorOpen ? TOGGLE_ON_ACCENT : TOGGLE_OFF}`}
+          >
+            <SquareTerminal className="w-3.5 h-3.5" />
+          </button>
+
+          {isSplit && paneCount(layout) === 2 && (
+            <button
+              type="button"
+              onClick={onSwapPanes}
+              aria-label="Bereiche tauschen"
+              title="Bereiche tauschen"
+              className={NEUTRAL_BUTTON}
+            >
+              <ArrowLeftRight className="w-3.5 h-3.5" />
+            </button>
           )}
 
           {/* Duplicate session */}

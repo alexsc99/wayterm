@@ -24,7 +24,15 @@ export const DEFAULT_TERMINAL_SETTINGS: TerminalSettings = {
   sessionLogDirectory: '',
   restoreSessions: true,
   autoReconnect: true,
+  restoreScrollback: true,
+  shellIntegration: true,
+  useServerTitle: true,
+  allowOsc52: false,
+  notifyLongCommands: true,
+  longCommandSeconds: 10,
 };
+
+const bool = (value: unknown, fallback: boolean) => (typeof value === 'boolean' ? value : fallback);
 
 export function loadTerminalSettings(): TerminalSettings {
   try {
@@ -88,6 +96,15 @@ export function loadTerminalSettings(): TerminalSettings {
         typeof parsed.autoReconnect === 'boolean'
           ? parsed.autoReconnect
           : DEFAULT_TERMINAL_SETTINGS.autoReconnect,
+      restoreScrollback: bool(parsed.restoreScrollback, DEFAULT_TERMINAL_SETTINGS.restoreScrollback),
+      shellIntegration: bool(parsed.shellIntegration, DEFAULT_TERMINAL_SETTINGS.shellIntegration),
+      useServerTitle: bool(parsed.useServerTitle, DEFAULT_TERMINAL_SETTINGS.useServerTitle),
+      allowOsc52: bool(parsed.allowOsc52, DEFAULT_TERMINAL_SETTINGS.allowOsc52),
+      notifyLongCommands: bool(parsed.notifyLongCommands, DEFAULT_TERMINAL_SETTINGS.notifyLongCommands),
+      longCommandSeconds:
+        typeof parsed.longCommandSeconds === 'number' && Number.isFinite(parsed.longCommandSeconds)
+          ? Math.min(600, Math.max(3, Math.round(parsed.longCommandSeconds)))
+          : DEFAULT_TERMINAL_SETTINGS.longCommandSeconds,
     };
   } catch {
     return { ...DEFAULT_TERMINAL_SETTINGS };

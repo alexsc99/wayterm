@@ -1,13 +1,15 @@
 import React, { useEffect, useRef } from 'react';
-import { Laptop, Server, Cable, X, Plus, ChevronDown, Pencil, RefreshCw } from 'lucide-react';
+import { Laptop, Server, Cable, X, Plus, ChevronDown, Pencil, RefreshCw, Radio } from 'lucide-react';
 import type { SSHSession } from '../../types';
 import { describeReconnect, type PaneSessions, type SessionReconnectState } from './model';
 
 interface TerminalTabBarProps {
   sessions: SSHSession[];
   activeSessionId: string | null;
-  /** Sessions shown in the two split panes; null when the view is not split. */
+  /** Session per split pane (row-major); null when the view is not split. */
   splitPanes: PaneSessions | null;
+  /** Members of the active broadcast group; null when broadcast is off. */
+  broadcastIds: ReadonlySet<string> | null;
   bellSessionIds: Set<string>;
   activitySessionIds: Set<string>;
   reconnectStates: Record<string, SessionReconnectState>;
@@ -30,6 +32,7 @@ export const TerminalTabBar: React.FC<TerminalTabBarProps> = ({
   sessions,
   activeSessionId,
   splitPanes,
+  broadcastIds,
   bellSessionIds,
   activitySessionIds,
   reconnectStates,
@@ -126,6 +129,11 @@ export const TerminalTabBar: React.FC<TerminalTabBarProps> = ({
                   onDoubleClick={() => onBeginRename(session)}
                   className="max-w-[160px] truncate text-xs py-1 text-left cursor-pointer"
                 >{session.title}</button>
+              )}
+              {broadcastIds?.has(session.id) && (
+                <span title="Empfängt Broadcast-Eingaben" aria-label="Broadcast" className="flex">
+                  <Radio className="w-3 h-3 text-amber-400" />
+                </span>
               )}
               {paneIndex >= 0 && (
                 <span

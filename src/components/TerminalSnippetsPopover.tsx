@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
-import { Play, Plus, Search, Trash2, X } from 'lucide-react';
+import { Braces, Play, Plus, Search, Trash2, X } from 'lucide-react';
 import { CommandSnippet } from '../types';
+import { extractSnippetVariables } from '../utils/snippets';
 
 interface TerminalSnippetsPopoverProps {
   snippets: CommandSnippet[];
@@ -95,6 +96,10 @@ export const TerminalSnippetsPopover: React.FC<TerminalSnippetsPopoverProps> = (
             rows={2}
             className="w-full bg-zinc-900 border border-zinc-700 rounded px-2 py-1 text-xs font-mono text-zinc-100 outline-none focus:border-blue-500 resize-none"
           />
+          <p className="text-[10px] text-zinc-500 leading-snug -mt-1">
+            Platzhalter wie <code className="font-mono text-zinc-400">{'{{name}}'}</code> oder{' '}
+            <code className="font-mono text-zinc-400">{'{{name:standard}}'}</code> werden beim Ausführen abgefragt.
+          </p>
           <div className="flex items-center justify-between gap-2">
             <input
               type="text"
@@ -153,6 +158,15 @@ export const TerminalSnippetsPopover: React.FC<TerminalSnippetsPopoverProps> = (
                   {snippet.category && (
                     <span className="text-[10px] px-1.5 py-0.2 rounded bg-zinc-800 text-zinc-400 shrink-0">
                       {snippet.category}
+                    </span>
+                  )}
+                  {extractSnippetVariables(snippet.command).length > 0 && (
+                    <span
+                      className="flex items-center gap-0.5 text-[10px] px-1.5 py-0.2 rounded bg-blue-500/15 text-blue-300 border border-blue-500/30 shrink-0"
+                      title="Enthält Platzhalter, die beim Ausführen abgefragt werden"
+                    >
+                      <Braces className="w-2.5 h-2.5" />
+                      Platzhalter
                     </span>
                   )}
                 </div>

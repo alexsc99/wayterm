@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { FolderOpen, RotateCcw, X } from 'lucide-react';
+import { FolderOpen, RotateCcw, Sparkles, X } from 'lucide-react';
 import { TerminalCursorStyle, TerminalRightClickMode, TerminalSettings } from '../types';
 import { DEFAULT_TERMINAL_SETTINGS, FONT_FAMILY_OPTIONS } from '../utils/terminalSettings';
 
@@ -7,12 +7,16 @@ interface TerminalSettingsPopoverProps {
   settings: TerminalSettings;
   onChange: (next: TerminalSettings) => void;
   onClose: () => void;
+  onOpenHighlightRules: () => void;
+  highlightRuleCount: number;
 }
 
 export const TerminalSettingsPopover: React.FC<TerminalSettingsPopoverProps> = ({
   settings,
   onChange,
   onClose,
+  onOpenHighlightRules,
+  highlightRuleCount,
 }) => {
   const update = <K extends keyof TerminalSettings>(key: K, value: TerminalSettings[K]) => {
     onChange({ ...settings, [key]: value });
@@ -213,6 +217,78 @@ export const TerminalSettingsPopover: React.FC<TerminalSettingsPopoverProps> = (
         </label>
       </div>
 
+      {/* Shell-Integration */}
+      <div className="space-y-2 pt-2 border-t border-zinc-800">
+        <span className="block text-[11px] font-semibold uppercase tracking-wide text-zinc-500">Shell-Integration</span>
+        <label className="flex items-center justify-between gap-2 cursor-pointer">
+          <span className="text-zinc-300">Lokale Shells integrieren (zsh, bash, fish)</span>
+          <input
+            type="checkbox"
+            checked={settings.shellIntegration}
+            onChange={(e) => update('shellIntegration', e.target.checked)}
+            className="accent-blue-500"
+          />
+        </label>
+        <p className="text-[11px] leading-snug text-zinc-500">
+          Befehlsmarken (⌘↑/⌘↓ springen, ⌘⇧A Ausgabe kopieren, Exit-Status am Rand) und das aktuelle Verzeichnis für
+          SFTP und „Duplizieren“. Gilt für neue Sitzungen; für SSH-Hosts in den Host-Einstellungen aktivieren.
+        </p>
+        <label className="flex items-center justify-between gap-2 cursor-pointer">
+          <span className="text-zinc-300">Benachrichtigen, wenn lange Befehle enden</span>
+          <input
+            type="checkbox"
+            checked={settings.notifyLongCommands}
+            onChange={(e) => update('notifyLongCommands', e.target.checked)}
+            className="accent-blue-500"
+          />
+        </label>
+        {settings.notifyLongCommands && (
+          <label className="flex items-center justify-between gap-2 pl-2 border-l border-zinc-800">
+            <span className="text-[11px] text-zinc-400">ab Laufzeit (Sekunden)</span>
+            <input
+              type="number"
+              min={3}
+              max={600}
+              value={settings.longCommandSeconds}
+              onChange={(e) => {
+                const value = Number(e.target.value);
+                if (Number.isFinite(value)) update('longCommandSeconds', Math.min(600, Math.max(3, Math.round(value))));
+              }}
+              className="w-20 bg-zinc-950 border border-zinc-700 rounded-lg px-2 py-1 text-xs text-zinc-200 outline-none focus:border-blue-500"
+            />
+          </label>
+        )}
+        <label className="flex items-center justify-between gap-2 cursor-pointer">
+          <span className="text-zinc-300">Fenstertitel der Shell als Tab-Name</span>
+          <input
+            type="checkbox"
+            checked={settings.useServerTitle}
+            onChange={(e) => update('useServerTitle', e.target.checked)}
+            className="accent-blue-500"
+          />
+        </label>
+        <label className="flex items-center justify-between gap-2 cursor-pointer">
+          <span className="text-zinc-300">Programme dürfen in die Zwischenablage schreiben (OSC 52)</span>
+          <input
+            type="checkbox"
+            checked={settings.allowOsc52}
+            onChange={(e) => update('allowOsc52', e.target.checked)}
+            className="accent-blue-500"
+          />
+        </label>
+        <button
+          type="button"
+          onClick={onOpenHighlightRules}
+          className="w-full flex items-center justify-between gap-1.5 px-2 py-1.5 rounded-lg border border-zinc-700 bg-zinc-950 text-zinc-300 hover:text-zinc-100 hover:border-zinc-600 transition-colors"
+        >
+          <span className="flex items-center gap-1.5">
+            <Sparkles className="w-3.5 h-3.5" />
+            {'Hervorhebungsregeln & Trigger …'}
+          </span>
+          {highlightRuleCount > 0 && <span className="text-[10px] text-zinc-500">{highlightRuleCount}</span>}
+        </button>
+      </div>
+
       {/* Sitzungen */}
       <div className="space-y-2 pt-2 border-t border-zinc-800">
         <span className="block text-[11px] font-semibold uppercase tracking-wide text-zinc-500">Sitzungen</span>
@@ -225,6 +301,17 @@ export const TerminalSettingsPopover: React.FC<TerminalSettingsPopoverProps> = (
             className="accent-blue-500"
           />
         </label>
+        {settings.restoreSessions && (
+          <label className="flex items-center justify-between gap-2 pl-2 border-l border-zinc-800 cursor-pointer">
+            <span className="text-[11px] text-zinc-400">auch Terminal-Inhalt (lokal gespeichert, kann Geheimnisse enthalten)</span>
+            <input
+              type="checkbox"
+              checked={settings.restoreScrollback}
+              onChange={(e) => update('restoreScrollback', e.target.checked)}
+              className="accent-blue-500"
+            />
+          </label>
+        )}
         <label className="flex items-center justify-between cursor-pointer">
           <span className="text-zinc-300">SSH automatisch neu verbinden</span>
           <input

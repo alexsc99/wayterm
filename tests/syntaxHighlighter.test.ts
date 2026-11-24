@@ -1,5 +1,6 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { SyntaxHighlighterSession } from '../src/utils/terminalColors';
+import type { HighlightRule } from '../src/utils/highlightRules';
 
 const ERROR_HL = '\x1b[1;91mERROR\x1b[39;22m';
 const encoder = new TextEncoder();
@@ -78,5 +79,171 @@ describe('SyntaxHighlighterSession', () => {
     const bytes = encoder.encode('€ ERROR');
     const out = run([bytes.slice(0, 2), bytes.slice(2)]);
     expect(out).toEqual(['', `€ ${ERROR_HL}`]);
+  });
+});
+
+let ruleCounter = 0;
+function rule(partial: Partial<HighlightRule> & { pattern: string }): HighlightRule {
+  return {
+    id: `r${++ruleCounter}`,
+    isRegex: false,
+    caseSensitive: false,
+    style: 'red',
+    bold: false,
+    enabled: true,
+    notify: false,
+    ...partial,
+  };
+}
+
+const RED = (s: string) => `\x1b[91m${s}\x1b[39m`;
+const GREEN = (s: string) => `\x1b[92m${s}\x1b[39m`;
+
+describe('SyntaxHighlighterSession custom rules', () => {
+  it('changes nothing when no rules are set or rules are cleared', () => {
+    const text = 'disk ERROR at 10.0.0.1 /etc/hosts\r\n';
+    const plain = new SyntaxHighlighterSession().process(text, true);
+    const session = new SyntaxHighlighterSession();
+    session.setRules([rule({ pattern: 'disk' })]);
+    session.setRules([]);
+    expect(session.process(text, true)).toBe(plain);
+  });
+
+  it('colours custom matches and keeps built-ins elsewhere', () => {
+    const session = new SyntaxHighlighterSession();
+    session.setRules([rule({ pattern: 'deploy done' })]);
+    expect(session.process('deploy done ERROR', true)).toBe(`${RED('deploy done')} ${ERROR_HL}`);
+  });
+
+  it('custom rules take priority over overlapping built-in tokens', () => {
+    const session = new SyntaxHighlighterSession();
+    session.setRules([rule({ pattern: 'ERROR 42', style: 'green' })]);
+    expect(session.process('x ERROR 42 y ERROR', true)).toBe(`x ${GREEN('ERROR 42')} y ${ERROR_HL}`);
+  });
+
+  it('drops a built-in token partially overlapped by a custom match', () => {
+    const session = new SyntaxHighlighterSession();
+    session.setRules([rule({ pattern: '0.0.1 ', style: 'green' })]);
+    expect(session.process('ip 10.0.0.1 ok', true)).toBe(`ip 10.${GREEN('0.0.1 ')}ok`);
+  });
+
+  it('earlier rules win over later ones', () => {
+    const session = new SyntaxHighlighterSession();
+    session.setRules([rule({ pattern: 'foo', style: 'green' }), rule({ pattern: 'foobar', style: 'red' })]);
+    expect(session.process('foobar', true)).toBe(`${GREEN('foo')}bar`);
+
+    session.setRules([rule({ pattern: 'foobar', style: 'red' }), rule({ pattern: 'foo', style: 'green' })]);
+    expect(session.process('foobar foo', true)).toBe(`${RED('foobar')} ${GREEN('foo')}`);
+  });
+
+  it('respects case sensitivity', () => {
+    const session = new SyntaxHighlighterSession();
+    session.setRules([rule({ pattern: 'Alarm', caseSensitive: true })]);
+    expect(session.process('alarm Alarm', true)).toBe(`alarm ${RED('Alarm')}`);
+
+    session.setRules([rule({ pattern: 'Alarm' })]);
+    expect(session.process('alarm ALARM', true)).toBe(`${RED('alarm')} ${RED('ALARM')}`);
+  });
+
+  it('supports regex rules and bold styling', () => {
+    const session = new SyntaxHighlighterSession();
+    session.setRules([rule({ pattern: 'job-\\d+', isRegex: true, bold: true, style: 'bg-red' })]);
+    expect(session.process('run job-17 now', true)).toBe('run \x1b[1m\x1b[41;97mjob-17\x1b[49;39m\x1b[22m now');
+  });
+
+  it('colours single-character segments when a rule matches', () => {
+    const session = new SyntaxHighlighterSession();
+    session.setRules([rule({ pattern: '#' })]);
+    expect(session.process('#', true)).toBe(RED('#'));
+  });
+
+  it('ignores disabled and invalid rules', () => {
+    const session = new SyntaxHighlighterSession();
+    const onTrigger = vi.fn();
+    session.setTriggerHandler(onTrigger);
+    session.setRules([
+      rule({ pattern: 'foo', enabled: false, notify: true }),
+      rule({ pattern: '(', isRegex: true }),
+    ]);
+    expect(session.process('foo (', true)).toBe('foo (');
+    expect(onTrigger).not.toHaveBeenCalled();
+  });
+
+  it('does not style when disabled, explicitly coloured or in the alt screen', () => {
+    const session = new SyntaxHighlighterSession();
+    session.setRules([rule({ pattern: 'foo' })]);
+    expect(session.process('foo', false)).toBe('foo');
+    expect(session.process('\x1b[31mfoo\x1b[0m', true)).toBe('\x1b[31mfoo\x1b[0m');
+    expect(session.process('\x1b[?1049hfoo\x1b[?1049l', true)).toBe('\x1b[?1049hfoo\x1b[?1049l');
+  });
+});
+
+describe('SyntaxHighlighterSession triggers', () => {
+  it('fires for notify rules even when highlighting is disabled or text is coloured', () => {
+    const onTrigger = vi.fn();
+    const session = new SyntaxHighlighterSession({ onTrigger });
+    const r = rule({ pattern: 'build finished', notify: true });
+    session.setRules([r]);
+
+    expect(session.process('Build Finished\r\n', false)).toBe('Build Finished\r\n');
+    expect(onTrigger).toHaveBeenCalledTimes(1);
+    expect(onTrigger).toHaveBeenLastCalledWith(expect.objectContaining({ id: r.id }), 'Build Finished');
+
+    session.process('\x1b[32mbuild finished\x1b[0m', true);
+    expect(onTrigger).toHaveBeenCalledTimes(2);
+  });
+
+  it('does not fire in the alternate screen', () => {
+    const onTrigger = vi.fn();
+    const session = new SyntaxHighlighterSession({ onTrigger });
+    session.setRules([rule({ pattern: 'alarm', notify: true })]);
+    session.process('\x1b[?1049h alarm', true);
+    session.process('alarm again', true);
+    expect(onTrigger).not.toHaveBeenCalled();
+    session.process('\x1b[?1049l alarm', true);
+    expect(onTrigger).toHaveBeenCalledTimes(1);
+  });
+
+  it('fires at most once per rule per process() call', () => {
+    const onTrigger = vi.fn();
+    const session = new SyntaxHighlighterSession({ onTrigger });
+    session.setRules([rule({ pattern: 'ping', notify: true }), rule({ pattern: 'pong', notify: true })]);
+    session.process('ping ping \x1b[1mping\x1b[0m pong pong', true);
+    expect(onTrigger.mock.calls.map((c) => c[1])).toEqual(['ping', 'pong']);
+    session.process('ping', true);
+    expect(onTrigger).toHaveBeenCalledTimes(3);
+  });
+
+  it('fires even when an earlier rule claims the styled text', () => {
+    const onTrigger = vi.fn();
+    const session = new SyntaxHighlighterSession({ onTrigger });
+    session.setRules([rule({ pattern: 'disk full' }), rule({ pattern: 'full', notify: true })]);
+    session.process('disk full', true);
+    expect(onTrigger).toHaveBeenCalledWith(expect.objectContaining({ pattern: 'full' }), 'full');
+  });
+
+  it('ignores rules without notify and works without a handler', () => {
+    const onTrigger = vi.fn();
+    const session = new SyntaxHighlighterSession({ onTrigger });
+    session.setRules([rule({ pattern: 'quiet' })]);
+    session.process('quiet', true);
+    expect(onTrigger).not.toHaveBeenCalled();
+
+    session.setTriggerHandler(null);
+    session.setRules([rule({ pattern: 'loud', notify: true })]);
+    expect(session.process('loud', true)).toBe(RED('loud'));
+  });
+
+  it('keeps output intact when the handler throws', () => {
+    const error = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    const session = new SyntaxHighlighterSession({
+      onTrigger: () => {
+        throw new Error('boom');
+      },
+    });
+    session.setRules([rule({ pattern: 'x1', notify: true })]);
+    expect(session.process('x1', false)).toBe('x1');
+    expect(error).toHaveBeenCalled();
+    error.mockRestore();
   });
 });

@@ -32,7 +32,12 @@ declare global {
       deleteKey: (keyPath: string) => Promise<boolean>;
       openInFinder: (filePath?: string) => Promise<boolean>;
       // Local Terminal (PTY)
-      connectLocalTerm: (sessionId: string, cols: number, rows: number) => Promise<boolean>;
+      connectLocalTerm: (
+        sessionId: string,
+        cols: number,
+        rows: number,
+        options?: { shellIntegration?: boolean; cwd?: string }
+      ) => Promise<boolean>;
       writeLocalTerm: (sessionId: string, data: string) => void;
       resizeLocalTerm: (sessionId: string, cols: number, rows: number) => void;
       disconnectLocalTerm: (sessionId: string) => Promise<void>;
@@ -42,7 +47,13 @@ declare global {
       ) => () => void;
 
       // SSH Terminal
-      connectSSH: (sessionId: string, host: SSHHost, cols: number, rows: number) => Promise<boolean>;
+      connectSSH: (
+        sessionId: string,
+        host: SSHHost,
+        cols: number,
+        rows: number,
+        options?: { cwd?: string }
+      ) => Promise<boolean>;
       writeSSH: (sessionId: string, data: string | Uint8Array) => void;
       resizeSSH: (sessionId: string, cols: number, rows: number) => void;
       disconnectSSH: (sessionId: string) => Promise<void>;
@@ -86,6 +97,12 @@ declare global {
       getSystemInfo: () => Promise<{ platform: string; arch: string }>;
       /** Aligns the native window theme and background with the app theme. */
       setWindowAppearance: (appearance: { mode: 'dark' | 'light'; backgroundColor: string }) => void;
+      /** Shows, restores and focuses the window (e.g. after a notification click). */
+      focusWindow: () => void;
+      /** Replaces all stored scrollback snapshots (sync, for beforeunload); false on write errors. */
+      replaceScrollbackSnapshots: (snapshots: Record<string, string>) => boolean;
+      /** Returns a stored scrollback snapshot once and deletes it. */
+      takeScrollbackSnapshot: (id: string) => Promise<string | null>;
 
       // Dialogs
       showOpenFileDialog: (options?: {

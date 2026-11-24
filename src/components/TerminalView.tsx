@@ -1,20 +1,27 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import type { SearchAddon } from '@xterm/addon-search';
 import type { ITheme } from '@xterm/xterm';
 import '@xterm/xterm/css/xterm.css';
 import { SSHSession, SSHHost, CommandSnippet } from '../types';
-import { loadSnippets, saveSnippets } from '../utils/snippets';
+import { extractSnippetVariables, loadSnippets, saveSnippets, type SnippetVariable } from '../utils/snippets';
+import { loadHighlightRules, saveHighlightRules, type HighlightRule } from '../utils/highlightRules';
+import { formatDuration, showDesktopNotification } from '../utils/desktopNotification';
 import { TerminalSettingsPopover } from './TerminalSettingsPopover';
 import { TerminalSnippetsPopover } from './TerminalSnippetsPopover';
 import { TerminalContextMenu } from './TerminalContextMenu';
 import { MultilinePasteModal } from './MultilinePasteModal';
-import type { Pane, SessionReconnectState, TerminalBridge, TerminalInstance } from './terminal/model';
+import { SnippetVariablesModal } from './SnippetVariablesModal';
+import { HighlightRulesModal } from './HighlightRulesModal';
+import type { Pane, SessionMeta, SessionReconnectState, TerminalBridge, TerminalInstance } from './terminal/model';
+import type { FinishedCommand } from './terminal/shellIntegration';
 import { TerminalTabBar } from './terminal/TerminalTabBar';
 import { TerminalToolbar } from './terminal/TerminalToolbar';
 import { NewSessionMenu } from './terminal/NewSessionMenu';
 import { TerminalSearchOverlay } from './terminal/TerminalSearchOverlay';
 import { SessionPane } from './terminal/SessionPane';
 import { EmptyPane, PaneHeader, SplitDivider } from './terminal/SplitPanes';
+import { BroadcastPopover } from './terminal/BroadcastPopover';
+import { CommandEditorPanel } from './terminal/CommandEditorPanel';
 import { useSplitWorkspace } from '../hooks/useSplitWorkspace';
 import { useSessionRename } from '../hooks/useSessionRename';
 import { useTerminalPreferences } from '../hooks/useTerminalPreferences';
@@ -23,6 +30,13 @@ import { useAnchoredMenu } from '../hooks/useAnchoredMenu';
 import { useTerminalClipboard } from '../hooks/useTerminalClipboard';
 import { useTerminalInstances } from '../hooks/useTerminalInstances';
 import { useTerminalShortcuts } from '../hooks/useTerminalShortcuts';
+
+/** Minimum gap between two notifications of the same highlight trigger in one session. */
+const TRIGGER_COOLDOWN_MS = 10_000;
+
+/** Command editor history bucket: per saved host, per serial port, one for all local shells. */
+const historyKeyFor = (session: SSHSession) =>
+  session.type === 'ssh' ? `ssh:${session.host?.id ?? session.title}` : session.type === 'serial' ? `serial:${session.serialConfig?.path ?? ''}` : 'local';
 
 export type { TerminalNoticeTone, TerminalBridge, SessionReconnectState } from './terminal/model';
 
@@ -33,7 +47,8 @@ interface TerminalViewProps {
   onCloseSession: (id: string) => void;
   onRenameSession: (id: string, title: string) => void;
   onReconnectSession?: (id: string, cols?: number, rows?: number) => void;
-  onDuplicateSession?: (id: string) => void;
+  /** `cwd`: working directory reported by the shell, to start the copy there. */
+  onDuplicateSession?: (id: string, cwd?: string) => void;
   onOpenCommandPalette?: () => void;
   onShowToast?: (message: string, type?: 'success' | 'error' | 'warning' | 'info', duration?: number) => void;
   hosts: SSHHost[];
@@ -41,7 +56,8 @@ interface TerminalViewProps {
   onNewLocalSession: () => void;
   onOpenNewHostModal?: () => void;
   onOpenSerialConnectModal?: () => void;
-  onOpenSFTPForHost?: (host: SSHHost) => void;
+  /** `path`: remote working directory reported by the shell. */
+  onOpenSFTPForHost?: (host: SSHHost, path?: string) => void;
   reconnectStates?: Record<string, SessionReconnectState>;
   onCancelAutoReconnect?: (id: string) => void;
   terminalBridgeRef?: React.MutableRefObject<TerminalBridge | null>;
@@ -49,6 +65,8 @@ interface TerminalViewProps {
   /** Resolved xterm colour theme of the selected appearance. */
   terminalTheme: ITheme;
   onOpenAppearance?: () => void;
+  /** Brings the terminal view to the front (notification click). */
+  onShowTerminal?: () => void;
 }
 
 export const TerminalView: React.FC<TerminalViewProps> = ({
@@ -73,6 +91,7 @@ export const TerminalView: React.FC<TerminalViewProps> = ({
   isVisible = true,
   terminalTheme,
   onOpenAppearance,
+  onShowTerminal,
 }) => {
   const containerRefs = useRef<Map<string, HTMLDivElement>>(new Map());
   const terminalInstances = useRef<Map<string, TerminalInstance>>(new Map());
@@ -101,7 +120,6 @@ export const TerminalView: React.FC<TerminalViewProps> = ({
     workspace,
     workspaceRef,
     isSplit,
-    splitRatio,
     viewportRef,
     visibleIds,
     changeLayout,
@@ -111,7 +129,7 @@ export const TerminalView: React.FC<TerminalViewProps> = ({
     swapPanes,
     scheduleFit,
     surfaceRef,
-    ratioBounds,
+    dividers,
     dragDividerTo,
     stepDivider,
     resetDivider,
@@ -169,15 +187,45 @@ export const TerminalView: React.FC<TerminalViewProps> = ({
 
   // Snippets, Broadcast, Settings Popover, Context Menu, Multiline Paste, Tab Activity
   const [snippets, setSnippets] = useState<CommandSnippet[]>(() => loadSnippets());
+  const [pendingSnippet, setPendingSnippet] = useState<{ snippet: CommandSnippet; variables: SnippetVariable[] } | null>(null);
   const [isSettingsOpen, setIsSettingsOpen] = useState(false);
   const [isSnippetsOpen, setIsSnippetsOpen] = useState(false);
-  const [broadcastEnabled, setBroadcastEnabled] = useState(false);
-  const broadcastEnabledRef = useRef(broadcastEnabled);
-  broadcastEnabledRef.current = broadcastEnabled;
+  const [isBroadcastOpen, setIsBroadcastOpen] = useState(false);
+  // Sessions mirroring each other's input; active with at least two members.
+  const [broadcastIds, setBroadcastIds] = useState<Set<string>>(() => new Set());
+  const broadcastIdsRef = useRef(broadcastIds);
+  broadcastIdsRef.current = broadcastIds;
   const [contextMenu, setContextMenu] = useState<{ x: number; y: number; sessionId: string } | null>(null);
   const [pendingPaste, setPendingPaste] = useState<{ sessionId: string; text: string } | null>(null);
   const [activitySessionIds, setActivitySessionIds] = useState<Set<string>>(() => new Set());
   const [bellSessionIds, setBellSessionIds] = useState<Set<string>>(() => new Set());
+  const [sessionMeta, setSessionMeta] = useState<Record<string, SessionMeta>>({});
+  const sessionMetaRef = useRef(sessionMeta);
+  const [highlightRules, setHighlightRules] = useState<HighlightRule[]>(() => loadHighlightRules());
+  const [isHighlightRulesOpen, setIsHighlightRulesOpen] = useState(false);
+  const [isCommandEditorOpen, setIsCommandEditorOpen] = useState(false);
+  const [commandEditorFocus, setCommandEditorFocus] = useState(0);
+  const triggerTimesRef = useRef<Map<string, number>>(new Map());
+
+  // Forget broadcast membership and shell facts of closed sessions.
+  useEffect(() => {
+    const ids = new Set(sessions.map((session) => session.id));
+    setBroadcastIds((prev) => ([...prev].every((id) => ids.has(id)) ? prev : new Set([...prev].filter((id) => ids.has(id)))));
+    setSessionMeta((prev) => {
+      if (Object.keys(prev).every((id) => ids.has(id))) return prev;
+      const next = Object.fromEntries(Object.entries(prev).filter(([id]) => ids.has(id)));
+      sessionMetaRef.current = next;
+      return next;
+    });
+  }, [sessions]);
+
+  const updateSessionMeta = (sessionId: string, patch: SessionMeta) => {
+    const current = sessionMetaRef.current[sessionId] ?? {};
+    if ((Object.keys(patch) as (keyof SessionMeta)[]).every((key) => current[key] === patch[key])) return;
+    const next = { ...sessionMetaRef.current, [sessionId]: { ...current, ...patch } };
+    sessionMetaRef.current = next;
+    setSessionMeta(next);
+  };
 
   // A session that becomes the active one has been seen: drop its activity/bell markers.
   useEffect(() => {
@@ -224,12 +272,10 @@ export const TerminalView: React.FC<TerminalViewProps> = ({
   };
 
   const sendInputWithBroadcast = (originSession: SSHSession, data: string) => {
-    if (broadcastEnabledRef.current && workspaceRef.current.layout !== 'single') {
-      const broadcastIds = new Set(workspaceRef.current.panes.filter((id): id is string => Boolean(id)));
+    const group = broadcastIdsRef.current;
+    if (group.size > 1 && group.has(originSession.id)) {
       sessionsRef.current.forEach((s) => {
-        if (broadcastIds.has(s.id)) {
-          sendInputToSession(s, data);
-        }
+        if (group.has(s.id)) sendInputToSession(s, data);
       });
       return;
     }
@@ -275,14 +321,19 @@ export const TerminalView: React.FC<TerminalViewProps> = ({
     }
   };
 
-  const handleRunSnippet = (snippet: CommandSnippet) => {
+  const runSnippetCommand = (snippet: CommandSnippet, command: string) => {
     const targetId = activeSessionIdRef.current;
     const session = sessionsRef.current.find((s) => s.id === targetId);
     if (!session) return;
-    const payload = snippet.sendEnter ? `${snippet.command}\r` : snippet.command;
-    sendInputWithBroadcast(session, payload);
-    setIsSnippetsOpen(false);
+    sendInputWithBroadcast(session, snippet.sendEnter ? `${command}\r` : command);
     terminalInstances.current.get(session.id)?.term.focus();
+  };
+
+  const handleRunSnippet = (snippet: CommandSnippet) => {
+    setIsSnippetsOpen(false);
+    const variables = extractSnippetVariables(snippet.command);
+    if (variables.length > 0) setPendingSnippet({ snippet, variables });
+    else runSnippetCommand(snippet, snippet.command);
   };
 
   const handleAddSnippet = (input: Omit<CommandSnippet, 'id'>) => {
@@ -348,6 +399,92 @@ export const TerminalView: React.FC<TerminalViewProps> = ({
     }
   };
 
+  const notifyOrToast = (sessionId: string, title: string, body: string) => {
+    const seen = isVisibleRef.current && document.hasFocus() && workspaceRef.current.panes.includes(sessionId);
+    if (seen) {
+      onShowToastRef.current?.(`${title}: ${body}`, 'info', 5000);
+      return;
+    }
+    showDesktopNotification(title, body, () => {
+      onShowTerminal?.();
+      selectSession(sessionId, true);
+    });
+  };
+
+  const handleCommandFinished = (sessionId: string, command: FinishedCommand) => {
+    const current = settingsRef.current;
+    if (!current.notifyLongCommands || command.durationMs < current.longCommandSeconds * 1000) return;
+    const isFrontmost = isVisibleRef.current && document.hasFocus() && activeSessionIdRef.current === sessionId;
+    if (isFrontmost) return;
+    const session = sessionsRef.current.find((s) => s.id === sessionId);
+    const status = command.exitCode === 0 ? 'erfolgreich' : `mit Exit-Status ${command.exitCode}`;
+    showDesktopNotification(
+      `Befehl beendet – ${session?.title ?? 'Terminal'}`,
+      `${command.commandLine || 'Befehl'}\n${status} nach ${formatDuration(command.durationMs)}`,
+      () => {
+        onShowTerminal?.();
+        selectSession(sessionId, true);
+      }
+    );
+  };
+
+  const handleHighlightTrigger = (sessionId: string, rule: HighlightRule, match: string) => {
+    const key = `${sessionId}\n${rule.id}`;
+    const now = Date.now();
+    if (now - (triggerTimesRef.current.get(key) ?? 0) < TRIGGER_COOLDOWN_MS) return;
+    triggerTimesRef.current.set(key, now);
+    const session = sessionsRef.current.find((s) => s.id === sessionId);
+    notifyOrToast(sessionId, `Trigger in ${session?.title ?? 'Terminal'}`, match.length > 200 ? `${match.slice(0, 200)} …` : match);
+  };
+
+  const jumpToPrompt = (sessionId: string, direction: -1 | 1) => {
+    const shell = terminalInstances.current.get(sessionId)?.shell;
+    if (!shell?.isActive) return false;
+    shell.scrollToPrompt(direction);
+    return true;
+  };
+
+  const copyLastOutput = (sessionId: string) => {
+    const output = terminalInstances.current.get(sessionId)?.shell.lastOutput() ?? null;
+    if (output === null) {
+      onShowToastRef.current?.('Keine Befehlsmarken vorhanden – Shell-Integration ist in dieser Sitzung nicht aktiv.', 'warning', 4000);
+    } else if (!output) {
+      onShowToastRef.current?.('Der letzte Befehl hat keine Ausgabe erzeugt.', 'info', 3000);
+    } else {
+      void copyTextToClipboard(output, true);
+    }
+  };
+
+  /** Types the stored SSH password plus Enter into this session only (never broadcast). */
+  const sendPassword = (sessionId: string) => {
+    const session = sessionsRef.current.find((s) => s.id === sessionId);
+    const password = session?.type === 'ssh' ? session.host?.password : undefined;
+    if (!session?.connected || !password) {
+      onShowToastRef.current?.('Für diese Sitzung ist kein Passwort gespeichert.', 'warning', 3500);
+      return;
+    }
+    sendInputToSession(session, `${password}\r`);
+  };
+
+  /** Opens the command editor, or moves the focus back into it when it is already open. */
+  const openCommandEditor = () => {
+    setIsCommandEditorOpen(true);
+    setCommandEditorFocus((count) => count + 1);
+  };
+
+  const closeCommandEditor = () => {
+    setIsCommandEditorOpen(false);
+    requestAnimationFrame(focusActiveTerminal);
+  };
+
+  const sendFromCommandEditor = (text: string) => {
+    const session = sessionsRef.current.find((s) => s.id === activeSessionIdRef.current);
+    if (!session) return;
+    sendInputWithBroadcast(session, `${text.replace(/\r?\n/g, '\r')}\r`);
+  };
+
+  const duplicateSession = (sessionId: string) => onDuplicateSession?.(sessionId, sessionMetaRef.current[sessionId]?.cwd);
+
   useEffect(() => {
     if (!isVisible) {
       setMenuAnchor(null);
@@ -392,6 +529,15 @@ export const TerminalView: React.FC<TerminalViewProps> = ({
     closeSearchOverlay,
     isSearchOpenRef,
     setFontSize,
+    sessionMetaRef,
+    updateSessionMeta,
+    onCommandFinished: handleCommandFinished,
+    highlightRules,
+    onHighlightTrigger: handleHighlightTrigger,
+    jumpToPrompt,
+    copyLastOutput,
+    sendPassword,
+    openCommandEditor,
   });
 
   useTerminalShortcuts(isVisible, {
@@ -401,6 +547,7 @@ export const TerminalView: React.FC<TerminalViewProps> = ({
     closePopovers: () => {
       setIsSettingsOpen(false);
       setIsSnippetsOpen(false);
+      setIsBroadcastOpen(false);
     },
     changeLayout,
     openSearchOverlay,
@@ -415,13 +562,26 @@ export const TerminalView: React.FC<TerminalViewProps> = ({
   }, [activeSessionId]);
 
   const activeSession = sessions.find((session) => session.id === activeSessionId) || null;
+  // Tabs show the title set by the shell (OSC 0/2) unless the tab was renamed manually.
+  const displaySessions = useMemo(
+    () =>
+      settings.useServerTitle
+        ? sessions.map((session) => {
+            const title = sessionMeta[session.id]?.title;
+            return title && !session.titleLocked && title !== session.title ? { ...session, title } : session;
+          })
+        : sessions,
+    [sessions, sessionMeta, settings.useServerTitle]
+  );
+  const activeMeta = activeSessionId ? sessionMeta[activeSessionId] : undefined;
+  const broadcastActive = broadcastIds.size > 1;
   const paneHeader = (pane: Pane, sessionId: string | null) => (
     <PaneHeader
       pane={pane}
       layout={workspace.layout}
       sessionId={sessionId}
       isFocused={workspace.focused === pane}
-      sessions={sessions}
+      sessions={displaySessions}
       onFocusPane={focusPane}
       onChooseSession={assignSessionToPane}
       onOpenSessionMenu={openSessionMenu}
@@ -440,10 +600,12 @@ export const TerminalView: React.FC<TerminalViewProps> = ({
       onClick={() => {
         if (isSettingsOpen) setIsSettingsOpen(false);
         if (isSnippetsOpen) setIsSnippetsOpen(false);
+        if (isBroadcastOpen) setIsBroadcastOpen(false);
       }}
     >
       <TerminalTabBar
-        sessions={sessions}
+        sessions={displaySessions}
+        broadcastIds={broadcastActive ? broadcastIds : null}
         activeSessionId={activeSessionId}
         splitPanes={isSplit ? workspace.panes : null}
         bellSessionIds={bellSessionIds}
@@ -466,7 +628,8 @@ export const TerminalView: React.FC<TerminalViewProps> = ({
         layout={workspace.layout}
         onChangeLayout={changeLayout}
         activeSession={activeSession}
-        onOpenSFTPForHost={onOpenSFTPForHost}
+        onOpenSFTPForHost={onOpenSFTPForHost && ((host) => onOpenSFTPForHost(host, activeMeta?.cwd))}
+        sftpPath={activeSession?.type === 'ssh' ? activeMeta?.cwd : undefined}
         onSerialBreak={handleSerialBreak}
         copiedBadgeVisible={copiedBadgeVisible}
         syntaxHighlighting={syntaxHighlighting}
@@ -477,18 +640,27 @@ export const TerminalView: React.FC<TerminalViewProps> = ({
         isSearchOpen={isSearchOpen}
         onOpenSearch={openSearchOverlay}
         isSplit={isSplit}
-        broadcastEnabled={broadcastEnabled}
-        onToggleBroadcast={() => setBroadcastEnabled((prev) => !prev)}
-        onDuplicateSession={onDuplicateSession}
+        broadcastCount={broadcastActive ? broadcastIds.size : 0}
+        isBroadcastOpen={isBroadcastOpen}
+        onToggleBroadcast={() => {
+          setIsSettingsOpen(false);
+          setIsSnippetsOpen(false);
+          setIsBroadcastOpen((prev) => !prev);
+        }}
+        isCommandEditorOpen={isCommandEditorOpen}
+        onToggleCommandEditor={() => (isCommandEditorOpen ? closeCommandEditor() : openCommandEditor())}
+        onDuplicateSession={onDuplicateSession && duplicateSession}
         isSnippetsOpen={isSnippetsOpen}
         onToggleSnippets={() => {
           setIsSettingsOpen(false);
+          setIsBroadcastOpen(false);
           setIsSnippetsOpen((prev) => !prev);
         }}
         onSaveLog={(sessionId) => void exportSessionLog(sessionId)}
         isSettingsOpen={isSettingsOpen}
         onToggleSettings={() => {
           setIsSnippetsOpen(false);
+          setIsBroadcastOpen(false);
           setIsSettingsOpen((prev) => !prev);
         }}
         onSwapPanes={swapPanes}
@@ -531,15 +703,15 @@ export const TerminalView: React.FC<TerminalViewProps> = ({
 
         {sessions.map((session) => {
           const index = workspace.panes.indexOf(session.id);
-          const visible = index >= 0 && (isSplit || index === 0);
-          const pane = (index < 0 ? 0 : index) as Pane;
+          const visible = index >= 0;
+          const pane = Math.max(0, index);
           return (
             <SessionPane
               key={session.id}
               session={session}
               visible={visible}
               pane={pane}
-              highlightBroadcast={isSplit && broadcastEnabled && visible}
+              highlightBroadcast={broadcastActive && visible && broadcastIds.has(session.id)}
               style={{ ...paneStyle(pane), display: visible ? 'flex' : 'none' }}
               isFocusedPane={isSplit && visible && workspace.focused === pane}
               header={isSplit && visible && paneHeader(pane, session.id)}
@@ -554,7 +726,7 @@ export const TerminalView: React.FC<TerminalViewProps> = ({
                 onReconnectSession(session.id, inst?.term.cols, inst?.term.rows);
               })}
               onCancelAutoReconnect={onCancelAutoReconnect && (() => onCancelAutoReconnect(session.id))}
-              onDuplicate={onDuplicateSession && (() => onDuplicateSession(session.id))}
+              onDuplicate={onDuplicateSession && (() => duplicateSession(session.id))}
               onDropPaths={(paths) => {
                 sendInputWithBroadcast(session, paths.join(' ') + ' ');
                 terminalInstances.current.get(session.id)?.term.focus();
@@ -562,7 +734,7 @@ export const TerminalView: React.FC<TerminalViewProps> = ({
             />
           );
         })}
-        {([0, 1] as Pane[]).filter((pane) => (isSplit || pane === 0) && !workspace.panes[pane]).map((pane) => (
+        {workspace.panes.flatMap((id, pane) => (id ? [] : [pane])).map((pane) => (
           <EmptyPane
             key={`empty-${pane}`}
             pane={pane}
@@ -575,24 +747,49 @@ export const TerminalView: React.FC<TerminalViewProps> = ({
             onNewLocalSession={onNewLocalSession}
           />
         ))}
-        {isSplit && (
+        {dividers.map((divider) => (
           <SplitDivider
-            layout={workspace.layout}
-            splitRatio={splitRatio}
-            bounds={ratioBounds()}
+            key={`${divider.axis}-${divider.index}`}
+            divider={divider}
             onDrag={dragDividerTo}
             onStep={stepDivider}
             onReset={resetDivider}
             onDragEnd={focusActiveTerminal}
           />
-        )}
+        ))}
       </div>
+
+      {isCommandEditorOpen && activeSession && (
+        <CommandEditorPanel
+          targetLabel={displaySessions.find((session) => session.id === activeSession.id)?.title ?? activeSession.title}
+          historyKey={historyKeyFor(activeSession)}
+          broadcastCount={broadcastActive && broadcastIds.has(activeSession.id) ? broadcastIds.size : 1}
+          onSend={sendFromCommandEditor}
+          onClose={closeCommandEditor}
+          focusRequest={commandEditorFocus}
+        />
+      )}
 
       {isSettingsOpen && (
         <TerminalSettingsPopover
           settings={settings}
           onChange={updateSettings}
           onClose={() => setIsSettingsOpen(false)}
+          onOpenHighlightRules={() => {
+            setIsSettingsOpen(false);
+            setIsHighlightRulesOpen(true);
+          }}
+          highlightRuleCount={highlightRules.length}
+        />
+      )}
+
+      {isBroadcastOpen && (
+        <BroadcastPopover
+          sessions={displaySessions}
+          selectedIds={broadcastIds}
+          visibleIds={visibleIds}
+          onChange={setBroadcastIds}
+          onClose={() => setIsBroadcastOpen(false)}
         />
       )}
 
@@ -616,6 +813,11 @@ export const TerminalView: React.FC<TerminalViewProps> = ({
             y={contextMenu.y}
             hasSelection={inst.term.hasSelection()}
             isConnected={targetSession.connected}
+            hasShellIntegration={inst.shell.isActive}
+            canSendPassword={targetSession.type === 'ssh' && Boolean(targetSession.host?.password)}
+            onCopyLastOutput={() => copyLastOutput(targetSession.id)}
+            onSendPassword={() => sendPassword(targetSession.id)}
+            onOpenCommandEditor={openCommandEditor}
             onCopy={() => {
               if (inst.term.hasSelection()) {
                 void copyTextToClipboard(inst.term.getSelection(), true);
@@ -631,9 +833,10 @@ export const TerminalView: React.FC<TerminalViewProps> = ({
             onClear={() => inst.term.clear()}
             onSaveLog={() => void exportSessionLog(targetSession.id)}
             onReconnect={() => onReconnectSession?.(targetSession.id, inst.term.cols, inst.term.rows)}
-            onDuplicate={() => onDuplicateSession?.(targetSession.id)}
+            onDuplicate={() => duplicateSession(targetSession.id)}
             onSplitColumns={() => changeLayout('columns')}
             onSplitRows={() => changeLayout('rows')}
+            onSplitGrid={() => changeLayout('grid')}
             onClose={() => setContextMenu(null)}
           />
         );
@@ -656,6 +859,35 @@ export const TerminalView: React.FC<TerminalViewProps> = ({
           onCancel={() => {
             terminalInstances.current.get(pendingPaste.sessionId)?.term.focus();
             setPendingPaste(null);
+          }}
+        />
+      )}
+
+      {pendingSnippet && (
+        <SnippetVariablesModal
+          snippet={pendingSnippet.snippet}
+          variables={pendingSnippet.variables}
+          onSubmit={(command) => {
+            runSnippetCommand(pendingSnippet.snippet, command);
+            setPendingSnippet(null);
+          }}
+          onCancel={() => {
+            setPendingSnippet(null);
+            focusActiveTerminal();
+          }}
+        />
+      )}
+
+      {isHighlightRulesOpen && (
+        <HighlightRulesModal
+          rules={highlightRules}
+          onChange={(rules) => {
+            setHighlightRules(rules);
+            saveHighlightRules(rules);
+          }}
+          onClose={() => {
+            setIsHighlightRulesOpen(false);
+            focusActiveTerminal();
           }}
         />
       )}

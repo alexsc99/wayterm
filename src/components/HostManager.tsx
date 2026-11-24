@@ -259,7 +259,7 @@ export const HostManager: React.FC<HostManagerProps> = ({
       }))
     );
     setForwardSubmitAttempted(false);
-    setShowAdvanced(!!(host.jumpHostId || host.agentForwarding || host.portForwards?.length));
+    setShowAdvanced(!!(host.jumpHostId || host.agentForwarding || host.shellIntegration || host.portForwards?.length));
     setIsAddModalOpen(true);
   };
 
@@ -312,6 +312,7 @@ export const HostManager: React.FC<HostManagerProps> = ({
     };
     if (formData.jumpHostId) hostToSave.jumpHostId = formData.jumpHostId;
     if (formData.agentForwarding) hostToSave.agentForwarding = true;
+    if (formData.shellIntegration) hostToSave.shellIntegration = true;
     if (forwardDrafts.length > 0) {
       hostToSave.portForwards = forwardDrafts.map((d) => {
         const fwd: PortForward = { id: d.id, type: d.type, bindPort: parsePortValue(d.bindPort)! };
@@ -861,11 +862,12 @@ export const HostManager: React.FC<HostManagerProps> = ({
                     <Settings2 className="w-3.5 h-3.5 text-zinc-400" />
                     Erweitert
                   </span>
-                  {!showAdvanced && (formData.jumpHostId || formData.agentForwarding || forwardDrafts.length > 0) && (
+                  {!showAdvanced && (formData.jumpHostId || formData.agentForwarding || formData.shellIntegration || forwardDrafts.length > 0) && (
                     <span className="text-[10px] text-zinc-500">
                       {[
                         formData.jumpHostId ? 'Jump-Host' : null,
                         formData.agentForwarding ? 'Agent' : null,
+                        formData.shellIntegration ? 'Shell-Integration' : null,
                         forwardDrafts.length > 0
                           ? `${forwardDrafts.length} ${forwardDrafts.length === 1 ? 'Weiterleitung' : 'Weiterleitungen'}`
                           : null,
@@ -926,6 +928,23 @@ export const HostManager: React.FC<HostManagerProps> = ({
                         <span className="block text-xs font-medium text-zinc-300">SSH-Agent weiterleiten</span>
                         <span className="block text-[11px] text-zinc-500">
                           Gibt deinen lokalen ssh-agent an den Server weiter (ssh -A). Nur bei vertrauenswürdigen Servern aktivieren.
+                        </span>
+                      </span>
+                    </label>
+
+                    {/* Shell integration */}
+                    <label className="flex items-start gap-2 cursor-pointer select-none">
+                      <input
+                        type="checkbox"
+                        checked={!!formData.shellIntegration}
+                        onChange={(e) => setFormData({ ...formData, shellIntegration: e.target.checked || undefined })}
+                        className="mt-0.5 accent-blue-500"
+                      />
+                      <span>
+                        <span className="block text-xs font-medium text-zinc-300">Shell-Integration</span>
+                        <span className="block text-[11px] text-zinc-500">
+                          Startet bash/zsh mit Befehlsmarken und Verzeichnismeldung (SFTP im aktuellen Ordner, Exit-Status,
+                          Duplizieren im selben Ordner). Legt nichts dauerhaft auf dem Server ab; die Begrüßung (MOTD) entfällt.
                         </span>
                       </span>
                     </label>

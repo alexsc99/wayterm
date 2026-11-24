@@ -1,6 +1,6 @@
 {
   "name": "wayterm",
-  "version": "1.5.0",
+  "version": "1.6.0",
   "description": "Modern SSH, SFTP, and Key Manager for macOS",
   "main": "dist-electron/main.js",
   "scripts": {
@@ -50,6 +50,8 @@
   "dependencies": {
     "@xterm/addon-fit": "^0.10.0",
     "@xterm/addon-search": "^0.15.0",
+    "@xterm/addon-serialize": "^0.13.0",
+    "@xterm/addon-unicode11": "^0.8.0",
     "@xterm/addon-web-links": "^0.12.0",
     "@xterm/addon-webgl": "^0.18.0",
     "@xterm/xterm": "^5.5.0",

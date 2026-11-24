@@ -143,6 +143,7 @@ export class HostStore {
       ...(typeof raw.passphrase === 'string' && raw.passphrase.length > 0 && decryptedPassphrase.length > 0 ? { passphrase: decryptedPassphrase } : {}),
       ...(jumpHostId && jumpHostId !== id ? { jumpHostId } : {}),
       ...(raw.agentForwarding === true ? { agentForwarding: true } : {}),
+      ...(raw.shellIntegration === true ? { shellIntegration: true } : {}),
       ...(portForwards.length > 0 ? { portForwards } : {}),
     };
   }

@@ -4,10 +4,32 @@ import { FitAddon } from '@xterm/addon-fit';
 import { WebglAddon } from '@xterm/addon-webgl';
 import { SearchAddon } from '@xterm/addon-search';
 import { WebLinksAddon } from '@xterm/addon-web-links';
+import { SerializeAddon } from '@xterm/addon-serialize';
+import { Unicode11Addon } from '@xterm/addon-unicode11';
 import type { SSHSession, TerminalSettings } from '../types';
 import { SyntaxHighlighterSession } from '../utils/terminalColors';
-import type { TerminalBridge, TerminalInstance, TerminalNoticeTone } from '../components/terminal/model';
+import type { HighlightRule } from '../utils/highlightRules';
+import type { SessionMeta, TerminalBridge, TerminalInstance, TerminalNoticeTone } from '../components/terminal/model';
+import { ShellIntegrationTracker, type FinishedCommand } from '../components/terminal/shellIntegration';
 import { createTerminalKeyHandler, type TerminalKeyActions } from './useTerminalShortcuts';
+
+/** Scrollback lines kept in a restore snapshot. */
+const SNAPSHOT_SCROLLBACK = 5000;
+/** Upper bound for one OSC 52 clipboard write (base64 characters). */
+const MAX_OSC52_LENGTH = 1024 * 1024;
+
+/** OSC 52 payload `<selection>;<base64>` to text; null for queries (`?`) and malformed data. */
+function decodeOsc52(data: string): string | null {
+  const separator = data.indexOf(';');
+  const encoded = separator >= 0 ? data.slice(separator + 1) : '';
+  if (!encoded || encoded === '?' || encoded.length > MAX_OSC52_LENGTH) return null;
+  try {
+    const binary = atob(encoded);
+    return new TextDecoder().decode(Uint8Array.from(binary, (char) => char.charCodeAt(0)));
+  } catch {
+    return null;
+  }
+}
 
 const NOTICE_COLORS: Record<TerminalNoticeTone, string> = {
   info: '36',
@@ -45,6 +67,12 @@ interface TerminalInstancesOptions extends TerminalKeyActions {
   setContextMenu: (menu: { x: number; y: number; sessionId: string }) => void;
   setBellSessionIds: SessionIdSetter;
   setActivitySessionIds: SessionIdSetter;
+  /** Facts reported by the shell, read by the bridge (cwd) and updated on OSC 0/2/7/133. */
+  sessionMetaRef: React.MutableRefObject<Record<string, SessionMeta>>;
+  updateSessionMeta: (sessionId: string, patch: SessionMeta) => void;
+  onCommandFinished: (sessionId: string, command: FinishedCommand) => void;
+  highlightRules: HighlightRule[];
+  onHighlightTrigger: (sessionId: string, rule: HighlightRule, match: string) => void;
 }
 
 /**
@@ -79,7 +107,12 @@ export function useTerminalInstances(options: TerminalInstancesOptions) {
     setContextMenu,
     setBellSessionIds,
     setActivitySessionIds,
+    sessionMetaRef,
+    highlightRules,
   } = options;
+  // Callbacks registered once per terminal call the latest props through this ref.
+  const latestRef = useRef(options);
+  latestRef.current = options;
   // One WebGL renderer per visible pane, keyed by session id.
   const webglAddonsRef = useRef<Map<string, WebglAddon>>(new Map());
   // Latest theme for terminals created after a theme change.
@@ -103,6 +136,21 @@ export function useTerminalInstances(options: TerminalInstancesOptions) {
         const term = terminalInstances.current.get(sessionId)?.term;
         return term ? { cols: term.cols, rows: term.rows } : null;
       },
+      serialize: (sessionId) => {
+        const instance = terminalInstances.current.get(sessionId);
+        if (!instance) return null;
+        const data = instance.serialize.serialize({
+          scrollback: SNAPSHOT_SCROLLBACK,
+          excludeAltBuffer: true,
+          excludeModes: true,
+        });
+        // eslint-disable-next-line no-control-regex
+        return /\S/.test(data.replace(/\x1b\[[0-9;?:]*[ -/]*[@-~]/g, '')) ? data : null;
+      },
+      writeSnapshot: (sessionId, data) => {
+        terminalInstances.current.get(sessionId)?.term.write(`${data}\x1b[0m\r\n`);
+      },
+      getCwd: (sessionId) => sessionMetaRef.current[sessionId]?.cwd ?? null,
     };
     return () => {
       terminalBridgeRef.current = null;
@@ -168,7 +216,10 @@ export function useTerminalInstances(options: TerminalInstancesOptions) {
       const domElement = containerRefs.current.get(session.id);
       if (!domElement) return;
 
-      const highlighter = new SyntaxHighlighterSession();
+      const highlighter = new SyntaxHighlighterSession({
+        onTrigger: (rule, match) => latestRef.current.onHighlightTrigger(session.id, rule, match),
+      });
+      highlighter.setRules(latestRef.current.highlightRules);
       highlightersRef.current.set(session.id, highlighter);
 
       const currentSettings = settingsRef.current;
@@ -182,6 +233,8 @@ export function useTerminalInstances(options: TerminalInstancesOptions) {
         smoothScrollDuration: 0,
         fastScrollModifier: 'alt',
         allowProposedApi: true,
+        // Exit-status marks of shell integration.
+        overviewRulerWidth: 8,
         theme: { ...terminalThemeRef.current },
       });
 
@@ -202,10 +255,33 @@ export function useTerminalInstances(options: TerminalInstancesOptions) {
       });
       term.loadAddon(webLinksAddon);
 
+      // Correct cell widths for emoji and East Asian characters.
+      term.loadAddon(new Unicode11Addon());
+      term.unicode.activeVersion = '11';
+
+      const serializeAddon = new SerializeAddon();
+      term.loadAddon(serializeAddon);
+
       term.open(domElement);
 
-      // Fitting is shared by both visible panes, including the backend resize.
+      // Fitting is shared by all visible panes, including the backend resize.
       scheduleFit();
+
+      const shellTracker = new ShellIntegrationTracker(term, {
+        onActivated: () => latestRef.current.updateSessionMeta(session.id, { shellIntegration: true }),
+        onCwd: (cwd) => latestRef.current.updateSessionMeta(session.id, { cwd }),
+        onCommandFinished: (command) => latestRef.current.onCommandFinished(session.id, command),
+      });
+      const titleDisposable = term.onTitleChange((title) => {
+        latestRef.current.updateSessionMeta(session.id, { title: title.trim() || undefined });
+      });
+      // OSC 52: clipboard writes only (queries are never answered), behind a setting.
+      const osc52Disposable = term.parser.registerOscHandler(52, (data) => {
+        if (!settingsRef.current.allowOsc52) return true;
+        const text = decodeOsc52(data);
+        if (text) void latestRef.current.copyTextToClipboard(text, true);
+        return true;
+      });
 
       // Terminal bell indicator for background tabs
       const bellDisposable = term.onBell(() => {
@@ -282,10 +358,13 @@ export function useTerminalInstances(options: TerminalInstancesOptions) {
         }
         bellDisposable.dispose();
         selectionDisposable.dispose();
+        titleDisposable.dispose();
+        osc52Disposable.dispose();
+        shellTracker.dispose();
         domElement.removeEventListener('contextmenu', handleContextMenu);
       });
 
-      term.attachCustomKeyEventHandler(createTerminalKeyHandler(term, session.id, options));
+      term.attachCustomKeyEventHandler(createTerminalKeyHandler(term, session.id, latestRef));
 
       // Subscribe to incoming stream
       if (window.electronAPI) {
@@ -345,7 +424,7 @@ export function useTerminalInstances(options: TerminalInstancesOptions) {
         }
       }
 
-      terminalInstances.current.set(session.id, { term, fit: fitAddon });
+      terminalInstances.current.set(session.id, { term, fit: fitAddon, serialize: serializeAddon, shell: shellTracker });
     });
 
     // Cleanup closed sessions
@@ -410,6 +489,11 @@ export function useTerminalInstances(options: TerminalInstancesOptions) {
       }
     });
   }, [sessions]);
+
+  // Custom highlight rules apply to every running session.
+  useEffect(() => {
+    highlightersRef.current.forEach((highlighter) => highlighter.setRules(highlightRules));
+  }, [highlightRules]);
 
   // One WebglAddon per visible pane: switching focus between split panes neither disposes nor recreates a renderer.
   useEffect(() => {

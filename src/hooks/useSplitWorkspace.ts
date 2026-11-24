@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type { CSSProperties, MutableRefObject, RefObject } from 'react';
 import type { SSHSession } from '../types';
-import type { Pane, SplitLayout, TerminalInstance, Workspace } from '../components/terminal/model';
+import { LAYOUT_GRID } from '../components/terminal/model';
+import type { DividerAxis, DividerHandle, Pane, SplitDividerModel, SplitLayout, TerminalInstance, Workspace } from '../components/terminal/model';
 import * as transitions from '../components/terminal/workspace';
 
 interface SplitWorkspaceOptions {
@@ -22,11 +23,40 @@ interface PendingResize {
   size: string;
 }
 
+/** Boundary fractions per axis; lengths are `cols - 1` and `rows - 1` of the current layout. */
+interface SplitSizes {
+  cols: number[];
+  rows: number[];
+}
+
 const DIVIDER_SIZE = 6;
+const MIN_PANE_SIZE: Record<DividerAxis, number> = { columns: 160, rows: 100 };
 /** Trailing delay before a changed terminal size is reported to the backend. */
 const BACKEND_RESIZE_DELAY_MS = 80;
 
-/** Split-pane workspace: pane assignment, divider ratio and fitting of visible terminals. */
+const evenSizes = (layout: SplitLayout): SplitSizes => ({
+  cols: transitions.evenBoundaries(LAYOUT_GRID[layout].cols),
+  rows: transitions.evenBoundaries(LAYOUT_GRID[layout].rows),
+});
+
+/** Sizes for the layout's grid shape: kept while the shape matches, evenly spaced after a change. */
+function shapeSizes(sizes: SplitSizes, layout: SplitLayout): SplitSizes {
+  const { cols, rows } = LAYOUT_GRID[layout];
+  return sizes.cols.length === cols - 1 && sizes.rows.length === rows - 1 ? sizes : evenSizes(layout);
+}
+
+/** CSS start and length of grid track `index` of `count` between the given boundaries. */
+function track(boundaries: readonly number[], index: number, count: number) {
+  const start = index === 0 ? 0 : boundaries[index - 1];
+  const end = index === count - 1 ? 1 : boundaries[index];
+  const dividers = (count - 1) * DIVIDER_SIZE;
+  return {
+    start: `calc(${start * 100}% + ${index * DIVIDER_SIZE - start * dividers}px)`,
+    length: `calc(${(end - start) * 100}% - ${(end - start) * dividers}px)`,
+  };
+}
+
+/** Split-pane workspace: pane assignment, divider positions and fitting of visible terminals. */
 export function useSplitWorkspace({
   sessions,
   activeSessionId,
@@ -49,7 +79,7 @@ export function useSplitWorkspace({
   );
   // Source of truth for event handlers; `workspace` state mirrors it for rendering.
   const workspaceRef = useRef(workspace);
-  const [splitRatio, setSplitRatio] = useState(0.5);
+  const [sizes, setSizes] = useState<SplitSizes>(() => evenSizes(workspace.layout));
   const viewportRef = useRef<HTMLDivElement>(null);
   const previousIdsRef = useRef<ReadonlySet<string>>(new Set(sessions.map((session) => session.id)));
   const previousActiveRef = useRef(activeSessionId);
@@ -188,41 +218,75 @@ export function useSplitWorkspace({
     if (hasNewConnection) scheduleFit();
   }, [sessions, scheduleFit]);
 
-  const ratioBounds = useCallback(() => {
+  /** Space along an axis after the dividers, and the minimum pane fraction of it. */
+  const axisMetrics = useCallback((axis: DividerAxis, count: number) => {
     const element = viewportRef.current;
-    const current = workspaceRef.current;
-    const size = current.layout === 'columns' ? element?.clientWidth : element?.clientHeight;
-    const available = Math.max(0, (size || 0) - DIVIDER_SIZE);
-    const minimum = Math.min(current.layout === 'columns' ? 160 : 100, available / 2);
-    const low = available > 0 ? minimum / available : 0.5;
-    return { low, high: 1 - low, available };
+    const size = axis === 'columns' ? element?.clientWidth : element?.clientHeight;
+    const available = Math.max(0, (size || 0) - (count - 1) * DIVIDER_SIZE);
+    const minimum = available > 0 ? Math.min(MIN_PANE_SIZE[axis], available / count) / available : 0;
+    return { available, minimum };
   }, []);
-  const clampRatio = useCallback((ratio: number) => {
-    const { low, high } = ratioBounds();
-    return Math.max(low, Math.min(high, ratio));
-  }, [ratioBounds]);
 
-  /** Divider drag: viewport coordinates to a clamped split ratio. */
-  const dragDividerTo = useCallback((clientX: number, clientY: number) => {
+  /** Shapes the sizes for the current layout and keeps every pane at its minimum size. */
+  const clampSizes = useCallback((previous: SplitSizes) => {
+    const { layout } = workspaceRef.current;
+    const shaped = shapeSizes(previous, layout);
+    const { cols, rows } = LAYOUT_GRID[layout];
+    const next = {
+      cols: transitions.clampBoundaries(shaped.cols, axisMetrics('columns', cols).minimum),
+      rows: transitions.clampBoundaries(shaped.rows, axisMetrics('rows', rows).minimum),
+    };
+    return next.cols === previous.cols && next.rows === previous.rows ? previous : next;
+  }, [axisMetrics]);
+
+  /** Moves one boundary within the range its neighbours allow. */
+  const moveDivider = useCallback(({ axis, index }: DividerHandle, position: (value: number, low: number, high: number) => number) => {
+    setSizes((previous) => {
+      const shaped = shapeSizes(previous, workspaceRef.current.layout);
+      const key = axis === 'columns' ? 'cols' : 'rows';
+      const boundaries = shaped[key];
+      if (index < 0 || index >= boundaries.length) return previous;
+      const { minimum } = axisMetrics(axis, boundaries.length + 1);
+      const { low, high } = transitions.boundaryRange(boundaries, index, minimum);
+      const value = Math.max(low, Math.min(high, position(boundaries[index], low, high)));
+      if (value === boundaries[index]) return shaped;
+      const next = boundaries.slice();
+      next[index] = value;
+      return { ...shaped, [key]: next };
+    });
+  }, [axisMetrics]);
+
+  /** Divider drag: viewport coordinates to a clamped boundary position. */
+  const dragDividerTo = useCallback((handle: DividerHandle, clientX: number, clientY: number) => {
     const rect = viewportRef.current?.getBoundingClientRect();
-    const { available } = ratioBounds();
+    const { cols, rows } = LAYOUT_GRID[workspaceRef.current.layout];
+    const { available } = axisMetrics(handle.axis, handle.axis === 'columns' ? cols : rows);
     if (!rect || available <= 0) return;
-    const offset = workspaceRef.current.layout === 'columns' ? clientX - rect.left : clientY - rect.top;
-    setSplitRatio(clampRatio((offset - DIVIDER_SIZE / 2) / available));
-  }, [clampRatio, ratioBounds]);
+    const offset = handle.axis === 'columns' ? clientX - rect.left : clientY - rect.top;
+    moveDivider(handle, () => (offset - handle.index * DIVIDER_SIZE - DIVIDER_SIZE / 2) / available);
+  }, [axisMetrics, moveDivider]);
 
   /** Divider keyboard step: Home/End jump to the bounds, arrows nudge (larger with Shift). */
-  const stepDivider = useCallback((key: string, forward: string, shiftKey: boolean) => {
-    const { low, high } = ratioBounds();
-    setSplitRatio((ratio) => key === 'Home' ? low : key === 'End' ? high : clampRatio(ratio + (key === forward ? 1 : -1) * (shiftKey ? 0.1 : 0.025)));
-  }, [clampRatio, ratioBounds]);
+  const stepDivider = useCallback((handle: DividerHandle, key: string, shiftKey: boolean) => {
+    const direction = key === 'ArrowRight' || key === 'ArrowDown' ? 1 : -1;
+    moveDivider(handle, (value, low, high) => key === 'Home' ? low : key === 'End' ? high : value + direction * (shiftKey ? 0.1 : 0.025));
+  }, [moveDivider]);
 
-  const resetDivider = useCallback(() => setSplitRatio(clampRatio(0.5)), [clampRatio]);
+  /** Spaces all boundaries of the divider's axis evenly again. */
+  const resetDivider = useCallback(({ axis }: DividerHandle) => {
+    setSizes((previous) => {
+      const { layout } = workspaceRef.current;
+      const shaped = shapeSizes(previous, layout);
+      const key = axis === 'columns' ? 'cols' : 'rows';
+      const even = evenSizes(layout)[key];
+      return even.every((value, index) => value === shaped[key][index]) ? shaped : { ...shaped, [key]: even };
+    });
+  }, []);
 
   useLayoutEffect(() => {
-    setSplitRatio((ratio) => clampRatio(ratio));
+    setSizes(clampSizes);
     scheduleFit();
-  }, [workspace, splitRatio, isVisible, clampRatio, scheduleFit]);
+  }, [workspace, sizes, isVisible, clampSizes, scheduleFit]);
 
   // Observers and listeners that trigger a fit; created and torn down as one unit.
   useEffect(() => {
@@ -239,7 +303,7 @@ export function useSplitWorkspace({
       if (root) {
         viewportObserver = new ResizeObserver((entries) => {
           if (!entries.some((entry) => entry.contentRect.width > 0 && entry.contentRect.height > 0)) return;
-          setSplitRatio((ratio) => clampRatio(ratio));
+          setSizes(clampSizes);
           scheduleFit();
         });
         viewportObserver.observe(root);
@@ -277,26 +341,39 @@ export function useSplitWorkspace({
       pendingResizes.forEach((pending) => window.clearTimeout(pending.timer));
       pendingResizes.clear();
     };
-  }, [clampRatio, containerRefs, rootContainerRef, scheduleFit]);
+  }, [clampSizes, containerRefs, rootContainerRef, scheduleFit]);
 
   const isSplit = workspace.layout !== 'single';
   const visibleKey = transitions.visibleSessionIds(workspace).join('\n');
   const visibleIds = useMemo(() => (visibleKey ? visibleKey.split('\n') : []), [visibleKey]);
 
+  const grid = LAYOUT_GRID[workspace.layout];
+  const currentSizes = shapeSizes(sizes, workspace.layout);
+
   const paneStyle = (pane: Pane): CSSProperties => {
     if (!isSplit) return { inset: 0 };
-    const firstSize = `calc(${splitRatio * 100}% - ${splitRatio * DIVIDER_SIZE}px)`;
-    const secondStart = `calc(${splitRatio * 100}% + ${(1 - splitRatio) * DIVIDER_SIZE}px)`;
-    return workspace.layout === 'columns'
-      ? { top: 0, bottom: 0, left: pane === 0 ? 0 : secondStart, width: pane === 0 ? firstSize : undefined, right: pane === 1 ? 0 : undefined }
-      : { left: 0, right: 0, top: pane === 0 ? 0 : secondStart, height: pane === 0 ? firstSize : undefined, bottom: pane === 1 ? 0 : undefined };
+    const column = track(currentSizes.cols, pane % grid.cols, grid.cols);
+    const row = track(currentSizes.rows, Math.floor(pane / grid.cols), grid.rows);
+    return { left: column.start, width: column.length, top: row.start, height: row.length };
   };
+
+  // Bounds read the viewport size during render, so they follow the latest layout pass.
+  const dividers: SplitDividerModel[] = [];
+  for (const axis of ['columns', 'rows'] as const) {
+    const boundaries = axis === 'columns' ? currentSizes.cols : currentSizes.rows;
+    const count = boundaries.length + 1;
+    const { minimum } = axisMetrics(axis, count);
+    boundaries.forEach((value, index) => {
+      const { low, high } = transitions.boundaryRange(boundaries, index, minimum);
+      const offset = `calc(${value * 100}% + ${index * DIVIDER_SIZE - value * (count - 1) * DIVIDER_SIZE}px)`;
+      dividers.push({ axis, index, count, value, low, high, offset });
+    });
+  }
 
   return {
     workspace,
     workspaceRef,
     isSplit,
-    splitRatio,
     viewportRef,
     visibleIds,
     changeLayout,
@@ -306,7 +383,7 @@ export function useSplitWorkspace({
     swapPanes,
     scheduleFit,
     surfaceRef,
-    ratioBounds,
+    dividers,
     dragDividerTo,
     stepDivider,
     resetDivider,

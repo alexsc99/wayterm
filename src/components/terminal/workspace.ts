@@ -1,22 +1,33 @@
+import { LAYOUT_GRID, paneCount } from './model';
 import type { Pane, PaneSessions, SplitLayout, Workspace } from './model';
 
 /**
  * Pure state transitions of the split workspace. Every function returns the
- * SAME object when nothing changes, and a session id never occupies both panes.
+ * SAME object when nothing changes, and a session id never occupies two panes.
+ * Invariant: `panes.length === paneCount(layout)`; pane indices are row-major.
  */
 
-export const INITIAL_WORKSPACE: Workspace = { layout: 'single', panes: [null, null], focused: 0 };
+export const INITIAL_WORKSPACE: Workspace = { layout: 'single', panes: [null], focused: 0 };
 
-const otherPane = (pane: Pane): Pane => (pane === 0 ? 1 : 0);
+export type PaneDirection = 'left' | 'right' | 'up' | 'down';
+
+const isPaneOf = (workspace: Workspace, pane: Pane) => Number.isInteger(pane) && pane >= 0 && pane < workspace.panes.length;
 
 /** Returns `current` unless layout, panes or focus actually differ. */
-function update(current: Workspace, layout: SplitLayout, first: string | null, second: string | null, focused: Pane): Workspace {
-  if (current.layout === layout && current.panes[0] === first && current.panes[1] === second && current.focused === focused) return current;
-  return { layout, panes: [first, second], focused };
+function update(current: Workspace, layout: SplitLayout, panes: PaneSessions, focused: Pane): Workspace {
+  if (
+    current.layout === layout &&
+    current.focused === focused &&
+    current.panes.length === panes.length &&
+    current.panes.every((id, index) => id === panes[index])
+  ) return current;
+  return { layout, panes, focused };
 }
 
 function withPane(panes: PaneSessions, pane: Pane, id: string | null): PaneSessions {
-  return pane === 0 ? [id, panes[1]] : [panes[0], id];
+  const next = panes.slice();
+  next[pane] = id;
+  return next;
 }
 
 /** Session for a pane that lost its own: the active one if hidden, else the last hidden one. */
@@ -39,7 +50,7 @@ export function reconcileWorkspace(
   const validActive = active !== null && known.has(active) ? active : null;
 
   if (current.layout === 'single') {
-    return update(current, 'single', validActive ?? sessionIds[0] ?? null, null, 0);
+    return update(current, 'single', [validActive ?? sessionIds[0] ?? null], 0);
   }
 
   let panes = current.panes;
@@ -47,81 +58,145 @@ export function reconcileWorkspace(
 
   // (1) Closed sessions: refill their panes, or leave the split when nothing is left to compare.
   const isGone = (id: string | null) => id !== null && !known.has(id);
-  if (isGone(panes[0]) || isGone(panes[1])) {
-    if (sessionIds.length <= 1) return update(current, 'single', sessionIds[0] ?? null, null, 0);
-    const refilled: PaneSessions = [isGone(panes[0]) ? null : panes[0], isGone(panes[1]) ? null : panes[1]];
-    if (isGone(panes[0])) refilled[0] = pickHiddenSession(refilled, sessionIds, validActive);
-    if (isGone(panes[1])) refilled[1] = pickHiddenSession(refilled, sessionIds, validActive);
+  if (panes.some(isGone)) {
+    if (sessionIds.length <= 1) return update(current, 'single', [sessionIds[0] ?? null], 0);
+    const refilled = panes.map((id) => (isGone(id) ? null : id));
+    panes.forEach((id, pane) => {
+      if (isGone(id)) refilled[pane] = pickHiddenSession(refilled, sessionIds, validActive);
+    });
     panes = refilled;
   }
 
   const added = sessionIds.filter((id) => !previous.ids.has(id));
   if (added.length > 0) {
-    // (2) New session: fill an empty pane before replacing the focused one.
+    // (2) New session: fill the first empty pane before replacing the focused one.
     const selected = validActive !== null && added.includes(validActive) ? validActive : added[added.length - 1];
     const shownIn = panes.indexOf(selected);
     if (shownIn >= 0) {
-      focused = shownIn as Pane;
+      focused = shownIn;
     } else {
-      focused = panes[0] === null ? 0 : panes[1] === null ? 1 : focused;
+      const empty = panes.indexOf(null);
+      if (empty >= 0) focused = empty;
       panes = withPane(panes, focused, selected);
     }
   } else if (validActive !== null && validActive !== previous.active) {
     // (3) Active session changed elsewhere (command palette, keyboard, close).
     const shownIn = panes.indexOf(validActive);
-    if (shownIn >= 0) focused = shownIn as Pane;
+    if (shownIn >= 0) focused = shownIn;
     else panes = withPane(panes, focused, validActive);
   }
 
-  return update(current, current.layout, panes[0], panes[1], focused);
+  return update(current, current.layout, panes, focused);
 }
 
 /** Tab click: show the session, preferring the pane that already displays it. */
 export function selectSession(current: Workspace, id: string): Workspace {
-  if (current.layout === 'single') return update(current, 'single', id, null, 0);
+  if (current.layout === 'single') return update(current, 'single', [id], 0);
   const shownIn = current.panes.indexOf(id);
-  if (shownIn >= 0) return focusPane(current, shownIn as Pane);
-  const panes = withPane(current.panes, current.focused, id);
-  return update(current, current.layout, panes[0], panes[1], current.focused);
+  if (shownIn >= 0) return focusPane(current, shownIn);
+  return update(current, current.layout, withPane(current.panes, current.focused, id), current.focused);
 }
 
-/** Pane chooser: put the session into exactly this pane; a session shown in the other pane swaps over. */
+/** Pane chooser: put the session into exactly this pane; a session shown in another pane swaps with the displaced one. */
 export function assignSessionToPane(current: Workspace, pane: Pane, id: string): Workspace {
-  if (current.layout === 'single') return update(current, 'single', id, null, 0);
-  const other = otherPane(pane);
-  const displaced = current.panes[other] === id ? current.panes[pane] : current.panes[other];
-  const panes = withPane(withPane(current.panes, pane, id), other, displaced);
-  return update(current, current.layout, panes[0], panes[1], pane);
+  if (current.layout === 'single') return update(current, 'single', [id], 0);
+  if (!isPaneOf(current, pane)) return current;
+  const panes = withPane(current.panes, pane, id);
+  const shownIn = current.panes.indexOf(id);
+  if (shownIn >= 0 && shownIn !== pane) panes[shownIn] = current.panes[pane];
+  return update(current, current.layout, panes, pane);
 }
 
 /** Moves the focus; an empty pane may be focused so the next session lands there. */
 export function focusPane(current: Workspace, pane: Pane): Workspace {
-  if (current.layout === 'single') return current;
-  return update(current, current.layout, current.panes[0], current.panes[1], pane);
+  if (current.layout === 'single' || !isPaneOf(current, pane)) return current;
+  return update(current, current.layout, current.panes, pane);
 }
 
-/** Exchanges both panes; the focus stays with the session that had it. */
+/** Exchanges both panes of a two-pane layout; the focus stays with the session that had it. */
 export function swapPanes(current: Workspace): Workspace {
-  if (current.layout === 'single' || current.panes[0] === current.panes[1]) return current;
-  return update(current, current.layout, current.panes[1], current.panes[0], otherPane(current.focused));
+  if (paneCount(current.layout) !== 2 || current.panes[0] === current.panes[1]) return current;
+  return update(current, current.layout, [current.panes[1], current.panes[0]], current.focused === 0 ? 1 : 0);
 }
 
 export function changeLayout(current: Workspace, layout: SplitLayout, sessionIds: readonly string[]): Workspace {
   if (layout === current.layout) return current;
+  const { panes, focused } = current;
+  const focusedId = panes[focused] ?? null;
   if (layout === 'single') {
-    return update(current, 'single', current.panes[current.focused] ?? current.panes[otherPane(current.focused)], null, 0);
+    return update(current, 'single', [focusedId ?? panes.find((id) => id !== null) ?? null], 0);
   }
-  if (current.layout !== 'single') return update(current, layout, current.panes[0], current.panes[1], current.focused);
-  const first = current.panes[0];
-  let second: string | null = null;
-  for (let index = sessionIds.length - 1; index >= 0 && second === null; index -= 1) {
-    if (sessionIds[index] !== first) second = sessionIds[index];
+
+  const count = paneCount(layout);
+  if (count >= panes.length) {
+    // Grow: existing panes keep their place, new slots get not-yet-shown sessions, most recent first.
+    const next: PaneSessions = [...panes];
+    let candidate = sessionIds.length - 1;
+    while (next.length < count) {
+      while (candidate >= 0 && next.includes(sessionIds[candidate])) candidate -= 1;
+      next.push(candidate >= 0 ? sessionIds[candidate] : null);
+      candidate -= 1;
+    }
+    return update(current, layout, next, focused);
   }
-  return update(current, layout, first, second, 0);
+
+  // Shrink: dropped sessions move into empty kept panes in order; the focused session always stays visible.
+  const next = panes.slice(0, count);
+  const empties = next.flatMap((id, pane) => (id === null ? [pane] : []));
+  const overflow = panes.slice(count).filter((id): id is string => id !== null);
+  const moved = overflow.slice(0, empties.length);
+  if (focusedId !== null && focused >= count && !moved.includes(focusedId)) {
+    if (moved.length > 0) moved[moved.length - 1] = focusedId;
+    else next[count - 1] = focusedId;
+  }
+  moved.forEach((id, index) => {
+    next[empties[index]] = id;
+  });
+  return update(current, layout, next, focusedId !== null ? next.indexOf(focusedId) : Math.min(focused, count - 1));
 }
 
-/** Sessions that are on screen: pane 0 in single layout, both panes in a split. */
+/** Geometric neighbour of a pane in the layout grid, or null at the edge. */
+export function neighborPane(workspace: Workspace, pane: Pane, direction: PaneDirection): Pane | null {
+  if (!isPaneOf(workspace, pane)) return null;
+  const { cols, rows } = LAYOUT_GRID[workspace.layout];
+  let col = pane % cols;
+  let row = Math.floor(pane / cols);
+  if (direction === 'left') col -= 1;
+  else if (direction === 'right') col += 1;
+  else if (direction === 'up') row -= 1;
+  else row += 1;
+  if (col < 0 || col >= cols || row < 0 || row >= rows) return null;
+  return row * cols + col;
+}
+
+/** Sessions that are on screen, in pane order. */
 export function visibleSessionIds(workspace: Workspace): string[] {
-  const candidates: readonly (string | null)[] = workspace.layout === 'single' ? [workspace.panes[0]] : workspace.panes;
-  return candidates.filter((id): id is string => id !== null);
+  return workspace.panes.slice(0, paneCount(workspace.layout)).filter((id): id is string => id !== null);
+}
+
+/**
+ * Divider geometry along one axis: `count - 1` ascending boundaries as fractions (0..1) of the
+ * space left after the dividers. `minimum` is the smallest pane fraction, at most `1 / count`.
+ */
+export function evenBoundaries(count: number): number[] {
+  return Array.from({ length: Math.max(0, count - 1) }, (_, index) => (index + 1) / count);
+}
+
+/** Allowed range of one boundary given its neighbours. */
+export function boundaryRange(boundaries: readonly number[], index: number, minimum: number): { low: number; high: number } {
+  const low = (index === 0 ? 0 : boundaries[index - 1]) + minimum;
+  const high = (index === boundaries.length - 1 ? 1 : boundaries[index + 1]) - minimum;
+  return { low, high: Math.max(low, high) };
+}
+
+/** Pushes boundaries apart so every pane keeps `minimum`; returns the same array when already valid. */
+export function clampBoundaries(boundaries: number[], minimum: number): number[] {
+  const next = boundaries.slice();
+  for (let index = 0; index < next.length; index += 1) {
+    next[index] = Math.max(next[index], (index === 0 ? 0 : next[index - 1]) + minimum);
+  }
+  for (let index = next.length - 1; index >= 0; index -= 1) {
+    next[index] = Math.min(next[index], (index === next.length - 1 ? 1 : next[index + 1]) - minimum);
+  }
+  return next.every((value, index) => value === boundaries[index]) ? boundaries : next;
 }

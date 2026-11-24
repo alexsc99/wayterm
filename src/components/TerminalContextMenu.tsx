@@ -9,6 +9,10 @@ import {
   SplitSquareVertical,
   Trash2,
   CopyPlus,
+  Grid2x2,
+  KeyRound,
+  SquareTerminal,
+  TextSelect,
 } from 'lucide-react';
 
 interface TerminalContextMenuProps {
@@ -16,6 +20,11 @@ interface TerminalContextMenuProps {
   y: number;
   hasSelection: boolean;
   isConnected: boolean;
+  hasShellIntegration: boolean;
+  canSendPassword: boolean;
+  onCopyLastOutput: () => void;
+  onSendPassword: () => void;
+  onOpenCommandEditor: () => void;
   onCopy: () => void;
   onPaste: () => void;
   onSelectAll: () => void;
@@ -26,6 +35,7 @@ interface TerminalContextMenuProps {
   onDuplicate: () => void;
   onSplitColumns: () => void;
   onSplitRows: () => void;
+  onSplitGrid: () => void;
   onClose: () => void;
 }
 
@@ -34,6 +44,11 @@ export const TerminalContextMenu: React.FC<TerminalContextMenuProps> = ({
   y,
   hasSelection,
   isConnected,
+  hasShellIntegration,
+  canSendPassword,
+  onCopyLastOutput,
+  onSendPassword,
+  onOpenCommandEditor,
   onCopy,
   onPaste,
   onSelectAll,
@@ -44,6 +59,7 @@ export const TerminalContextMenu: React.FC<TerminalContextMenuProps> = ({
   onDuplicate,
   onSplitColumns,
   onSplitRows,
+  onSplitGrid,
   onClose,
 }) => {
   const menuRef = useRef<HTMLDivElement>(null);
@@ -65,8 +81,8 @@ export const TerminalContextMenu: React.FC<TerminalContextMenuProps> = ({
     };
   }, [onClose]);
 
-  const left = Math.min(x, window.innerWidth - 220);
-  const top = Math.min(y, window.innerHeight - 320);
+  const left = Math.min(x, window.innerWidth - 260);
+  const top = Math.min(y, window.innerHeight - 440);
 
   const Item: React.FC<{
     icon: React.ComponentType<{ className?: string }>;
@@ -97,11 +113,23 @@ export const TerminalContextMenu: React.FC<TerminalContextMenuProps> = ({
       ref={menuRef}
       role="menu"
       style={{ position: 'fixed', left, top, zIndex: 1100 }}
-      className="w-52 bg-zinc-900 border border-zinc-700 rounded-xl shadow-2xl py-1 overflow-hidden"
+      className="w-60 bg-zinc-900 border border-zinc-700 rounded-xl shadow-2xl py-1 overflow-hidden"
     >
       <Item icon={Copy} label="Kopieren" shortcut="⌘C" disabled={!hasSelection} onClick={onCopy} />
       <Item icon={Clipboard} label="Einfügen" shortcut="⌘V" onClick={onPaste} />
       <Item icon={Copy} label="Alles markieren" onClick={onSelectAll} />
+      <Item
+        icon={TextSelect}
+        label="Ausgabe des letzten Befehls kopieren"
+        shortcut="⌘⇧A"
+        disabled={!hasShellIntegration}
+        onClick={onCopyLastOutput}
+      />
+      <div className="my-1 border-t border-zinc-800" />
+      <Item icon={SquareTerminal} label="Befehlseditor" shortcut="⌘E" onClick={onOpenCommandEditor} />
+      {canSendPassword && (
+        <Item icon={KeyRound} label="Passwort senden" shortcut="⌘⌥P" disabled={!isConnected} onClick={onSendPassword} />
+      )}
       <div className="my-1 border-t border-zinc-800" />
       <Item icon={Search} label="Suchen" shortcut="⌘F" onClick={onSearch} />
       <Item icon={Trash2} label="Terminal leeren" shortcut="⌘K" onClick={onClear} />
@@ -111,6 +139,7 @@ export const TerminalContextMenu: React.FC<TerminalContextMenuProps> = ({
       <Item icon={CopyPlus} label="Sitzung duplizieren" onClick={onDuplicate} />
       <Item icon={SplitSquareHorizontal} label="Vertikal teilen" shortcut="⌘D" onClick={onSplitColumns} />
       <Item icon={SplitSquareVertical} label="Horizontal teilen" shortcut="⌘⇧D" onClick={onSplitRows} />
+      <Item icon={Grid2x2} label="Raster 2×2" shortcut="⌘⌥G" onClick={onSplitGrid} />
     </div>
   );
 };

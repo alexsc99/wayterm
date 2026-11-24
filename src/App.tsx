@@ -33,6 +33,9 @@ interface PersistedSession {
   hostId?: string;
   serialConfig?: SerialConfig;
   title: string;
+  titleLocked?: boolean;
+  /** Id under which the tab's scrollback snapshot was stored on quit. */
+  snapshotId?: string;
 }
 
 interface PersistedSessionList {
@@ -56,6 +59,8 @@ const persistOpenSessions = (sessions: SSHSession[], activeSessionId: string | n
       sessions: sessions.map((session) => ({
         type: session.type,
         title: session.title,
+        titleLocked: session.titleLocked || undefined,
+        snapshotId: session.id,
         hostId: session.type === 'ssh' ? session.host?.id : undefined,
         serialConfig: session.type === 'serial' ? session.serialConfig : undefined,
       })),
@@ -74,18 +79,23 @@ const readPersistedSessions = (): { sessions: (PersistedSession | null)[]; activ
     if (!raw) return null;
     const parsed = JSON.parse(raw) as Partial<PersistedSessionList>;
     if (!Array.isArray(parsed.sessions)) return null;
-    const sessions = parsed.sessions.map((entry: Partial<PersistedSession> | null) => {
+    const sessions = parsed.sessions.map((entry: Partial<PersistedSession> | null): PersistedSession | null => {
       if (!entry || typeof entry.title !== 'string') return null;
-      if (entry.type === 'local') return { type: entry.type, title: entry.title };
+      const common = {
+        title: entry.title,
+        ...(entry.titleLocked === true ? { titleLocked: true } : {}),
+        ...(typeof entry.snapshotId === 'string' ? { snapshotId: entry.snapshotId } : {}),
+      };
+      if (entry.type === 'local') return { type: entry.type, ...common };
       if (entry.type === 'ssh' && typeof entry.hostId === 'string') {
-        return { type: entry.type, title: entry.title, hostId: entry.hostId };
+        return { type: entry.type, ...common, hostId: entry.hostId };
       }
       if (
         entry.type === 'serial' &&
         typeof entry.serialConfig?.path === 'string' &&
         typeof entry.serialConfig.baudRate === 'number'
       ) {
-        return { type: entry.type, title: entry.title, serialConfig: entry.serialConfig };
+        return { type: entry.type, ...common, serialConfig: entry.serialConfig };
       }
       return null;
     });
@@ -134,6 +144,8 @@ export const App: React.FC = () => {
   const [searchQuery, setSearchQuery] = useState('');
   const [sftpSelectedHost, setSftpSelectedHost] = useState<SSHHost | null>(null);
   const [scpPreselectedHost, setScpPreselectedHost] = useState<SSHHost | null>(null);
+  // Directory the SFTP explorer should open (from a terminal's working directory); nonce re-triggers equal paths.
+  const [sftpPathRequest, setSftpPathRequest] = useState<{ hostId: string; path: string; nonce: number } | null>(null);
   const [toasts, setToasts] = useState<ToastItem[]>([]);
 
   const showToast = (
@@ -350,7 +362,7 @@ export const App: React.FC = () => {
     const trimmedTitle = title.trim();
     if (!trimmedTitle) return;
     setSessions((prev) =>
-      prev.map((session) => session.id === id ? { ...session, title: trimmedTitle } : session)
+      prev.map((session) => session.id === id ? { ...session, title: trimmedTitle, titleLocked: true } : session)
     );
   };
 
@@ -385,17 +397,22 @@ export const App: React.FC = () => {
     });
   };
 
-  const handleConnectTerminal = async (host: SSHHost) => {
+  const handleConnectTerminal = (host: SSHHost) => openSSHTerminal(host);
+
+  /** `cwd` only takes effect for hosts with shell integration (the start directory is set by its bootstrap). */
+  const openSSHTerminal = (host: SSHHost, cwd?: string) => {
     // If password auth and no password saved, ask first
     if (needsInteractiveAuth(host)) {
-      requestCredentials(host, undefined, executeTerminalConnect);
+      requestCredentials(host, undefined, (updatedHost) => void executeTerminalConnect(updatedHost, cwd));
       return;
     }
 
-    executeTerminalConnect(host);
+    void executeTerminalConnect(host, cwd);
   };
 
-  const handleConnectLocalTerminal = async () => {
+  const handleConnectLocalTerminal = () => void startLocalTerminal();
+
+  const startLocalTerminal = async (cwd?: string) => {
     const sessionId = newSessionId('local');
     const newSession: SSHSession = {
       id: sessionId,
@@ -410,7 +427,10 @@ export const App: React.FC = () => {
 
     if (window.electronAPI) {
       try {
-        await window.electronAPI.connectLocalTerm(sessionId, 80, 24);
+        await window.electronAPI.connectLocalTerm(sessionId, 80, 24, {
+          shellIntegration: loadTerminalSettings().shellIntegration,
+          cwd,
+        });
         setSessions((prev) =>
           prev.map((s) => (s.id === sessionId ? { ...s, connected: true } : s))
         );
@@ -451,7 +471,7 @@ export const App: React.FC = () => {
     }
   };
 
-  const executeTerminalConnect = async (host: SSHHost) => {
+  const executeTerminalConnect = async (host: SSHHost, cwd?: string) => {
     const sessionId = newSessionId('term');
     const newSession: SSHSession = {
       id: sessionId,
@@ -466,7 +486,7 @@ export const App: React.FC = () => {
     setCurrentTab('terminal');
     if (window.electronAPI) {
       try {
-        await window.electronAPI.connectSSH(sessionId, host, 80, 24);
+        await window.electronAPI.connectSSH(sessionId, host, 80, 24, { cwd });
         setSessions((prev) =>
           prev.map((s) => (s.id === sessionId ? { ...s, connected: true } : s))
         );
@@ -475,13 +495,16 @@ export const App: React.FC = () => {
         const msg = err instanceof Error ? err.message : String(err || '');
 
         if (AUTH_ERROR_PATTERN.test(msg)) {
-          requestCredentials(host, msg, executeTerminalConnect);
+          requestCredentials(host, msg, (updatedHost) => void executeTerminalConnect(updatedHost, cwd));
         } else {
           showToast(`SSH-Verbindung fehlgeschlagen: ${msg}`, 'error');
         }
       }
     }
   };
+
+  /** Directory the shell of a session last reported (OSC 7); reconnects start there again. */
+  const reportedCwd = (sessionId: string) => terminalBridgeRef.current?.getCwd(sessionId) ?? undefined;
 
   const disconnectSessionBackend = (session: SSHSession) => {
     if (!window.electronAPI) return;
@@ -514,7 +537,10 @@ export const App: React.FC = () => {
     }
     try {
       if (target.type === 'local') {
-        await window.electronAPI.connectLocalTerm(sessionId, cols, rows);
+        await window.electronAPI.connectLocalTerm(sessionId, cols, rows, {
+          shellIntegration: loadTerminalSettings().shellIntegration,
+          cwd: reportedCwd(sessionId),
+        });
       } else if (target.serialConfig) {
         await window.electronAPI.connectSerial(sessionId, target.serialConfig);
       } else {
@@ -540,7 +566,7 @@ export const App: React.FC = () => {
       return;
     }
     try {
-      await api.connectSSH(target.id, host, cols, rows);
+      await api.connectSSH(target.id, host, cols, rows, { cwd: reportedCwd(target.id) });
       if (!sessionsRef.current.some((s) => s.id === target.id)) {
         void api.disconnectSSH(target.id);
         return;
@@ -560,15 +586,15 @@ export const App: React.FC = () => {
     }
   };
 
-  const handleDuplicateSession = (sessionId: string) => {
+  const handleDuplicateSession = (sessionId: string, cwd?: string) => {
     const target = sessions.find((s) => s.id === sessionId);
     if (!target) return;
     if (target.type === 'local') {
-      void handleConnectLocalTerminal();
+      void startLocalTerminal(cwd);
     } else if (target.type === 'serial' && target.serialConfig) {
       void handleConnectSerial(target.serialConfig, target.title);
     } else if (target.type === 'ssh' && target.host) {
-      void handleConnectTerminal(target.host);
+      openSSHTerminal(target.host, cwd);
     }
   };
 
@@ -661,7 +687,7 @@ export const App: React.FC = () => {
     });
     const size = terminalBridgeRef.current?.getSize(sessionId);
     try {
-      await api.connectSSH(sessionId, session.host, size?.cols ?? 80, size?.rows ?? 24);
+      await api.connectSSH(sessionId, session.host, size?.cols ?? 80, size?.rows ?? 24, { cwd: reportedCwd(sessionId) });
       // Superseded by tab close/cancel (backend handshake aborted) or a manual reconnect that owns the id now.
       if (reconnectJobsRef.current.get(sessionId) !== job) return;
       stopAutoReconnect(sessionId);
@@ -715,35 +741,44 @@ export const App: React.FC = () => {
   const restoreOpenSessions = async (loadedHosts: SSHHost[]) => {
     if (restoreStateRef.current !== 'pending') return;
     restoreStateRef.current = 'running';
-    const saved = loadTerminalSettings().restoreSessions ? readPersistedSessions() : null;
+    const settings = loadTerminalSettings();
+    const saved = settings.restoreSessions ? readPersistedSessions() : null;
     const restored: SSHSession[] = [];
+    const snapshotIds = new Map<string, string>();
     let activeId: string | null = null;
     if (saved) {
       for (const [index, entry] of saved.sessions.entries()) {
         if (!entry) continue;
+        const common = { connected: false, title: entry.title, ...(entry.titleLocked ? { titleLocked: true } : {}) };
         let session: SSHSession | null = null;
         if (entry.type === 'local') {
-          session = { id: newSessionId('local'), type: 'local', connected: false, title: entry.title };
+          session = { id: newSessionId('local'), type: 'local', ...common };
         } else if (entry.type === 'serial' && entry.serialConfig) {
-          session = {
-            id: newSessionId('serial'),
-            type: 'serial',
-            serialConfig: entry.serialConfig,
-            connected: false,
-            title: entry.title,
-          };
+          session = { id: newSessionId('serial'), type: 'serial', serialConfig: entry.serialConfig, ...common };
         } else {
           // Deleted hosts are skipped.
           const host = loadedHosts.find((h) => h.id === entry.hostId);
-          if (host) session = { id: newSessionId('term'), type: 'ssh', host, connected: false, title: entry.title };
+          if (host) session = { id: newSessionId('term'), type: 'ssh', host, ...common };
         }
         if (!session) continue;
         restored.push(session);
+        if (entry.snapshotId) snapshotIds.set(session.id, entry.snapshotId);
         if (index === saved.activeIndex) activeId = session.id;
       }
     }
-    restoreStateRef.current = 'done';
     const api = window.electronAPI;
+    // Snapshots are consumed once; whatever is not restored is deleted.
+    const snapshots = new Map<string, string>();
+    if (api && settings.restoreScrollback) {
+      await Promise.all(
+        Array.from(snapshotIds, async ([sessionId, snapshotId]) => {
+          const content = await api.takeScrollbackSnapshot(snapshotId).catch(() => null);
+          if (content) snapshots.set(sessionId, content);
+        })
+      );
+    }
+    api?.replaceScrollbackSnapshots({});
+    restoreStateRef.current = 'done';
     if (restored.length === 0 || !api) return;
 
     // Commit synchronously so TerminalView creates terminals and data listeners before backends emit output.
@@ -752,6 +787,10 @@ export const App: React.FC = () => {
       setActiveSessionId(activeId ?? restored[restored.length - 1].id);
       setCurrentTab('terminal');
     });
+    for (const [sessionId, content] of snapshots) {
+      terminalBridgeRef.current?.writeSnapshot(sessionId, content);
+      terminalBridgeRef.current?.writeNotice(sessionId, 'Inhalt der letzten Sitzung wiederhergestellt', 'info');
+    }
 
     let failed = 0;
     await Promise.all(
@@ -761,7 +800,7 @@ export const App: React.FC = () => {
         const rows = size?.rows ?? 24;
         try {
           if (session.type === 'local') {
-            await api.connectLocalTerm(session.id, cols, rows);
+            await api.connectLocalTerm(session.id, cols, rows, { shellIntegration: settings.shellIntegration });
           } else if (session.type === 'serial' && session.serialConfig) {
             await api.connectSerial(session.id, session.serialConfig);
           } else if (session.host) {
@@ -844,9 +883,17 @@ export const App: React.FC = () => {
   // Also on quit, so toggling the setting with tabs open takes effect.
   useEffect(() => {
     const handleBeforeUnload = () => {
-      if (restoreStateRef.current === 'done') {
-        persistOpenSessions(sessionsRef.current, activeSessionIdRef.current);
+      if (restoreStateRef.current !== 'done') return;
+      persistOpenSessions(sessionsRef.current, activeSessionIdRef.current);
+      const settings = loadTerminalSettings();
+      const snapshots: Record<string, string> = {};
+      if (settings.restoreSessions && settings.restoreScrollback) {
+        for (const session of sessionsRef.current) {
+          const content = terminalBridgeRef.current?.serialize(session.id);
+          if (content) snapshots[session.id] = content;
+        }
       }
+      window.electronAPI?.replaceScrollbackSnapshots(snapshots);
     };
     window.addEventListener('beforeunload', handleBeforeUnload);
     return () => window.removeEventListener('beforeunload', handleBeforeUnload);
@@ -937,8 +984,9 @@ export const App: React.FC = () => {
   }, [currentTab, activeSessionId, sessions]);
 
   // SFTP & SCP
-  const handleOpenSFTP = (host: SSHHost) => {
+  const handleOpenSFTP = (host: SSHHost, path?: string) => {
     setSftpSelectedHost(host);
+    setSftpPathRequest(path ? { hostId: host.id, path, nonce: Date.now() } : null);
     setCurrentTab('sftp');
   };
 
@@ -1110,6 +1158,7 @@ export const App: React.FC = () => {
                 isVisible={currentTab === 'terminal'}
                 terminalTheme={terminalTheme}
                 onOpenAppearance={() => setIsAppearanceOpen(true)}
+                onShowTerminal={() => setCurrentTab('terminal')}
               />
             </ErrorBoundary>
           </div>
@@ -1120,6 +1169,7 @@ export const App: React.FC = () => {
                 hosts={hosts}
                 isActive={currentTab === 'sftp'}
                 selectedHost={sftpSelectedHost || (hosts[0] || null)}
+                requestedPath={sftpPathRequest}
                 onSelectHost={setSftpSelectedHost}
                 onSaveHost={handleSaveHost}
                 onOpenTerminal={(host) => {

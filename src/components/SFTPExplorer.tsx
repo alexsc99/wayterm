@@ -33,6 +33,8 @@ interface SFTPExplorerProps {
   /** Remote listing is only fetched while the SFTP tab is visible. */
   isActive: boolean;
   selectedHost: SSHHost | null;
+  /** Remote directory to open for the host with `hostId` (new `nonce` = new request). */
+  requestedPath?: { hostId: string; path: string; nonce: number } | null;
   onSelectHost: (host: SSHHost) => void;
   onSaveHost?: (host: SSHHost) => void;
   onOpenTerminal?: (host: SSHHost) => void;
@@ -42,6 +44,7 @@ interface SFTPExplorerProps {
 export const SFTPExplorer: React.FC<SFTPExplorerProps> = ({
   hosts,
   selectedHost,
+  requestedPath,
   isActive,
   onSelectHost,
   onSaveHost,
@@ -251,6 +254,13 @@ export const SFTPExplorer: React.FC<SFTPExplorerProps> = ({
     pendingInitialLoadRef.current = false;
     loadRemoteFiles(hostRef.current, '.');
   }, [isActive]);
+
+  // Runs after the host reset above, so its newer request id wins over the initial '.' listing.
+  useEffect(() => {
+    if (!requestedPath || !selectedHost || selectedHost.id !== requestedPath.hostId) return;
+    pendingInitialLoadRef.current = false;
+    loadRemoteFiles(selectedHost, requestedPath.path);
+  }, [requestedPath?.nonce]);
 
   const localVirtual = useVirtualRows(localFiles.length, { rowGap: 4 });
   const remoteVirtual = useVirtualRows(remoteFiles.length, { rowGap: 4 });

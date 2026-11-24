@@ -16,8 +16,8 @@ contextBridge.exposeInMainWorld('electronAPI', {
   openInFinder: (filePath?: string) => ipcRenderer.invoke('keys:openInFinder', filePath),
 
   // Local Terminal (PTY)
-  connectLocalTerm: (sessionId: string, cols: number, rows: number) =>
-    ipcRenderer.invoke('pty:connect', { sessionId, cols, rows }),
+  connectLocalTerm: (sessionId: string, cols: number, rows: number, options?: { shellIntegration?: boolean; cwd?: string }) =>
+    ipcRenderer.invoke('pty:connect', { sessionId, cols, rows, options }),
   // Fire-and-forget: input and resize need no reply, so no promise round trip per keystroke.
   writeLocalTerm: (sessionId: string, data: string) =>
     ipcRenderer.send('pty:write', { sessionId, data }),
@@ -42,8 +42,8 @@ contextBridge.exposeInMainWorld('electronAPI', {
   },
 
   // SSH Terminal
-  connectSSH: (sessionId: string, host: SSHHost, cols: number, rows: number) =>
-    ipcRenderer.invoke('ssh:connect', { sessionId, host, cols, rows }),
+  connectSSH: (sessionId: string, host: SSHHost, cols: number, rows: number, options?: { cwd?: string }) =>
+    ipcRenderer.invoke('ssh:connect', { sessionId, host, cols, rows, options }),
   writeSSH: (sessionId: string, data: string | Uint8Array) =>
     ipcRenderer.send('ssh:write', { sessionId, data }),
   resizeSSH: (sessionId: string, cols: number, rows: number) =>
@@ -149,6 +149,11 @@ contextBridge.exposeInMainWorld('electronAPI', {
   getSystemInfo: () => ipcRenderer.invoke('system:info'),
   setWindowAppearance: (appearance: { mode: 'dark' | 'light'; backgroundColor: string }) =>
     ipcRenderer.send('window:setAppearance', appearance),
+  focusWindow: () => ipcRenderer.send('window:focus'),
+  // Synchronous: called from beforeunload, which cannot wait for a promise.
+  replaceScrollbackSnapshots: (snapshots: Record<string, string>): boolean =>
+    ipcRenderer.sendSync('scrollback:replaceAll', snapshots) === true,
+  takeScrollbackSnapshot: (id: string) => ipcRenderer.invoke('scrollback:take', id),
 
   // Dialogs
   showOpenFileDialog: (options?: Electron.OpenDialogOptions) => ipcRenderer.invoke('dialog:openFile', options),
