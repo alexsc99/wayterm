@@ -26,7 +26,9 @@ import {
   FileText,
 } from 'lucide-react';
 import { SFTPFileEditorModal } from './SFTPFileEditorModal';
+import { SFTPPathBar } from './SFTPPathBar';
 import { useVirtualRows } from '../hooks/useVirtualRows';
+import { parentPosixPath, resolvePathInput } from '../utils/posixPath';
 
 interface SFTPExplorerProps {
   hosts: SSHHost[];
@@ -114,49 +116,9 @@ export const SFTPExplorer: React.FC<SFTPExplorerProps> = ({
   hostRef.current = selectedHost;
   const localPathRef = useRef(localPath);
   localPathRef.current = localPath;
+  const localHomeRef = useRef<string | undefined>(undefined);
   const remotePathRef = useRef(remotePath);
   remotePathRef.current = remotePath;
-
-  const renderBreadcrumbSegments = (currentPath: string, onNavigate: (target: string) => void) => {
-    if (!currentPath || currentPath === '.') {
-      return <span className="font-mono text-zinc-400 text-xs">./ (Home)</span>;
-    }
-    const parts = currentPath.split('/').filter(Boolean);
-    const isAbsolute = currentPath.startsWith('/');
-
-    return (
-      <div className="flex items-center gap-0.5 font-mono text-xs overflow-x-auto no-scrollbar py-0.5 max-w-full">
-        <button
-          type="button"
-          onClick={() => onNavigate(isAbsolute ? '/' : '.')}
-          className="px-1 py-0.5 rounded hover:bg-zinc-800 text-zinc-400 hover:text-zinc-200 transition-colors cursor-pointer shrink-0"
-        >
-          {isAbsolute ? '/' : '.'}
-        </button>
-        {parts.map((part, index) => {
-          const targetPath = (isAbsolute ? '/' : '') + parts.slice(0, index + 1).join('/');
-          const isLast = index === parts.length - 1;
-          return (
-            <React.Fragment key={targetPath}>
-              <span className="text-zinc-600 shrink-0">/</span>
-              <button
-                type="button"
-                onClick={() => onNavigate(targetPath)}
-                className={`px-1 py-0.5 rounded transition-colors cursor-pointer shrink-0 truncate max-w-[120px] ${
-                  isLast
-                    ? 'font-semibold text-zinc-200 hover:bg-zinc-800'
-                    : 'text-zinc-400 hover:text-zinc-200 hover:bg-zinc-800'
-                }`}
-                title={targetPath}
-              >
-                {part}
-              </button>
-            </React.Fragment>
-          );
-        })}
-      </div>
-    );
-  };
 
   const handleOpenRemoteFile = async (file: RemoteFileItem) => {
     if (!selectedHost || !window.electronAPI?.readFileSFTP) return;
@@ -201,7 +163,7 @@ export const SFTPExplorer: React.FC<SFTPExplorerProps> = ({
   useEffect(() => {
     if (window.electronAPI) {
       window.electronAPI.getLocalHome().then((home) => {
-        setLocalPath(home);
+        localHomeRef.current = home;
         loadLocalFiles(home);
       });
 
@@ -270,6 +232,7 @@ export const SFTPExplorer: React.FC<SFTPExplorerProps> = ({
     try {
       const items = await window.electronAPI.listLocalFiles(dir);
       setLocalFiles(items);
+      setLocalPath(dir);
       setSelectedLocal(null);
     } catch (err: unknown) {
       const msg = err instanceof Error ? err.message : String(err);
@@ -305,11 +268,15 @@ export const SFTPExplorer: React.FC<SFTPExplorerProps> = ({
 
     setLoadingRemote(true);
     setRemoteError(null);
+    let target = dir;
     try {
-      const items = await window.electronAPI.listSFTP(host, dir);
+      // Absolute path instead of `.` / `..`, so navigation is not confined to the start directory
+      target = await window.electronAPI.resolveSFTPPath(host, dir);
+      if (requestId !== fetchRequestIdRef.current) return;
+      const items = await window.electronAPI.listSFTP(host, target);
       if (requestId !== fetchRequestIdRef.current) return;
       setRemoteFiles(items);
-      setRemotePath(dir);
+      setRemotePath(target);
       setSelectedRemote(null);
       setRemoteError(null);
 
@@ -348,7 +315,7 @@ export const SFTPExplorer: React.FC<SFTPExplorerProps> = ({
           },
         });
       } else {
-        setRemoteError(msg);
+        setRemoteError(target.startsWith('/') ? `${target}: ${msg}` : msg);
         setRemoteFiles([]);
       }
     } finally {
@@ -359,27 +326,12 @@ export const SFTPExplorer: React.FC<SFTPExplorerProps> = ({
   };
 
   const navigateLocalUp = () => {
-    const parent = localPath.substring(0, localPath.lastIndexOf('/')) || '/';
-    setLocalPath(parent);
-    loadLocalFiles(parent);
+    loadLocalFiles(parentPosixPath(localPath));
   };
 
   const navigateRemoteUp = () => {
     if (!selectedHost) return;
-    let targetPath: string;
-    if (remotePath === '/') {
-      targetPath = '/';
-    } else if (remotePath === '.') {
-      targetPath = '..';
-    } else {
-      const idx = remotePath.lastIndexOf('/');
-      if (idx === -1) {
-        targetPath = '.';
-      } else {
-        targetPath = remotePath.substring(0, idx) || '/';
-      }
-    }
-    loadRemoteFiles(selectedHost, targetPath);
+    loadRemoteFiles(selectedHost, parentPosixPath(remotePath));
   };
 
   const uploadSingleItem = async (localItemPath: string, itemName: string): Promise<boolean> => {
@@ -808,9 +760,14 @@ export const SFTPExplorer: React.FC<SFTPExplorerProps> = ({
             <div className="flex items-center gap-2 min-w-0 flex-1 mr-2">
               <HardDrive className="w-4 h-4 text-blue-400 shrink-0" />
               <span className="text-xs font-semibold text-zinc-300 shrink-0">Lokal</span>
-              <div className="flex-1 min-w-0">
-                {renderBreadcrumbSegments(localPath, (p) => loadLocalFiles(p))}
-              </div>
+              <SFTPPathBar
+                path={localPath}
+                accent="blue"
+                onNavigate={(p) => loadLocalFiles(p)}
+                onSubmitPath={(input) =>
+                  loadLocalFiles(resolvePathInput(localPath, input, localHomeRef.current))
+                }
+              />
             </div>
             <div className="flex items-center gap-1 shrink-0">
               <button
@@ -858,7 +815,6 @@ export const SFTPExplorer: React.FC<SFTPExplorerProps> = ({
                   onClick={() => setSelectedLocal(file)}
                   onDoubleClick={() => {
                     if (file.isDirectory) {
-                      setLocalPath(file.path);
                       loadLocalFiles(file.path);
                     }
                   }}
@@ -941,7 +897,7 @@ export const SFTPExplorer: React.FC<SFTPExplorerProps> = ({
 
           {/* Header */}
           <div className="p-3 border-b border-zinc-800 flex items-center justify-between bg-zinc-900">
-            <div className="flex items-center gap-2 min-w-0">
+            <div className="flex items-center gap-2 min-w-0 flex-1 mr-2">
               <Cloud className="w-4 h-4 text-emerald-400 shrink-0" />
               <span className="text-xs font-semibold text-zinc-300 shrink-0">Remote</span>
               {selectedHost && protocolMode === 'sftp' && (
@@ -960,9 +916,15 @@ export const SFTPExplorer: React.FC<SFTPExplorerProps> = ({
                   SCP-Fallback
                 </span>
               )}
-              <div className="flex-1 min-w-0">
-                {renderBreadcrumbSegments(remotePath, (p) => selectedHost && loadRemoteFiles(selectedHost, p))}
-              </div>
+              <SFTPPathBar
+                path={remotePath}
+                accent="emerald"
+                disabled={!selectedHost}
+                onNavigate={(p) => selectedHost && loadRemoteFiles(selectedHost, p)}
+                onSubmitPath={(input) =>
+                  selectedHost && loadRemoteFiles(selectedHost, resolvePathInput(remotePath, input))
+                }
+              />
             </div>
             <div className="flex items-center gap-1 shrink-0">
               <button

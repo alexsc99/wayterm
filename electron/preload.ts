@@ -111,6 +111,8 @@ contextBridge.exposeInMainWorld('electronAPI', {
   // SFTP & SCP
   listSFTP: (host: SSHHost, remotePath: string) =>
     ipcRenderer.invoke('sftp:list', { host, remotePath }),
+  resolveSFTPPath: (host: SSHHost, remotePath: string) =>
+    ipcRenderer.invoke('sftp:resolvePath', { host, remotePath }),
   uploadSFTP: (host: SSHHost, localPath: string, remotePath: string, transferId: string) =>
     ipcRenderer.invoke('sftp:upload', { host, localPath, remotePath, transferId }),
   downloadSFTP: (host: SSHHost, remotePath: string, localPath: string, transferId: string) =>

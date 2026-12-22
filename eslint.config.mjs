@@ -5,7 +5,7 @@ import globals from 'globals';
 import tseslint from 'typescript-eslint';
 
 export default defineConfig(
-  globalIgnores(['dist/', 'dist-electron/', 'release.noindex/', 'node_modules/', 'build/']),
+  globalIgnores(['dist/', 'dist-electron/', 'release.noindex/', 'node_modules/', 'build/', 'ios/']),
   js.configs.recommended,
   tseslint.configs.recommended,
   {

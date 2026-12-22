@@ -11,12 +11,16 @@ SSH-, SFTP-, SCP- und Seriell-Terminal für macOS (Apple Silicon), gebaut mit El
 - **Erscheinungsbild (⌘,):** App-Themes (dunkel und hell) mit wählbarer Akzentfarbe, Terminal-Themes als Vorlagen oder mit frei einstellbaren Farben
 - **SSH:** Passwort-, Schlüssel- und ssh-agent-Anmeldung, Jump-Host (ProxyJump), Agent-Weiterleitung, Port-Weiterleitungen (`-L`, `-R`, `-D`/SOCKS5), Host-Key-Prüfung
 - **Stabilität:** Flusskontrolle bei schneller Ausgabe, automatische SSH-Wiederverbindung, Tabs samt Terminal-Inhalt nach dem Neustart wiederherstellen
-- **Dateien:** SFTP-Explorer mit SCP-Fallback, Drag & Drop, Editor für Remote-Dateien
+- **Dateien:** SFTP-Explorer mit SCP-Fallback, Drag & Drop, Editor für Remote-Dateien, Pfadzeile zum direkten Eintippen des Zielverzeichnisses (lokal und remote, z. B. `/opt` oder `~/logs`)
 - **Schlüssel:** Verwaltung der Schlüssel in `~/.ssh` (OpenSSH und PuTTY-PPK erkennen, Schlüssel erzeugen)
 - **Sitzungsprotokoll** in Dateien (optional, Einstellung im Terminal)
 - Import von Hosts aus `~/.ssh/config`
 
 Gespeicherte Passwörter werden mit dem macOS-Schlüsselbund (Electron `safeStorage`) verschlüsselt.
+
+## iPhone und iPad
+
+Unter [`ios/`](ios/README.md) liegt eine eigenständige App für iOS mit SSH-Terminal, SFTP, Snippets, Jump-Hosts und Import der Hosts vom Mac. Gebaut und auf das Gerät gebracht wird sie mit Xcode, die Schritte stehen in [`ios/README.md`](ios/README.md).
 
 ## Entwicklung
 
@@ -27,10 +31,13 @@ npm run build      # tsc + vite build
 npm start          # gebaute App starten
 npm run lint
 npm test
-npm run install:app   # baut, signiert ad hoc und installiert nach /Applications/Wayterm.app
+npm run signing:setup   # einmalig: lokale Signatur-Identität im Anmelde-Schlüsselbund anlegen
+npm run install:app     # baut, signiert und installiert nach /Applications/Wayterm.app
 ```
 
-Die App ist ad hoc signiert und nicht notarisiert; auf anderen Macs warnt Gatekeeper beim ersten Start.
+Die App wird mit dem selbst erstellten Zertifikat „Wayterm Local Signing“ signiert. Dadurch bleibt ihre Identität über Neubauten hinweg gleich, und „Immer erlauben“ beim Zugriff auf den Schlüsselbund gilt dauerhaft. Fehlt das Zertifikat, wird ad hoc signiert; dann fragt macOS nach jedem Neubau wieder nach dem Schlüsselbund-Passwort.
+
+Die App ist nicht notarisiert; auf anderen Macs warnt Gatekeeper beim ersten Start.
 
 ## Daten
 

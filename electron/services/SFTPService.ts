@@ -37,6 +37,11 @@ export class SFTPService {
     return this.pool.withConnection(host, (entry) => remoteFileOps.listDirectory(entry, remotePath));
   }
 
+  /** Absolute form of a remote directory (`.`, `..`, `~` resolved by the server). */
+  public async resolveDirectoryPath(host: SSHHost, remotePath: string = '.'): Promise<string> {
+    return this.pool.withConnection(host, (entry) => remoteFileOps.resolveDirectoryPath(entry, remotePath));
+  }
+
   public async createDirectory(host: SSHHost, remotePath: string): Promise<void> {
     return this.pool.withConnection(host, (entry) => remoteFileOps.createDirectory(entry, remotePath));
   }

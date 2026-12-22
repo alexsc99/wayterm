@@ -7,17 +7,7 @@ import path from 'path';
 export async function normalizeSftpRemotePath(sftp: SFTPWrapper, remotePath: string): Promise<string> {
   const trimmed = (remotePath || '.').trim();
   if (trimmed === '.' || trimmed === '~' || trimmed.startsWith('~/')) {
-    const realHome = await new Promise<string>((resolve) => {
-      const timer = setTimeout(() => resolve('.'), 3000);
-      sftp.realpath('.', (err, absPath) => {
-        clearTimeout(timer);
-        if (err || !absPath) {
-          resolve('.');
-        } else {
-          resolve(absPath);
-        }
-      });
-    });
+    const realHome = (await realpathWithTimeout(sftp, '.')) ?? '.';
     if (trimmed === '.' || trimmed === '~') {
       return realHome;
     }
@@ -26,6 +16,21 @@ export async function normalizeSftpRemotePath(sftp: SFTPWrapper, remotePath: str
     return realHome === '.' ? sub : path.posix.join(realHome, sub);
   }
   return trimmed;
+}
+
+/** realpath() that resolves null on error or timeout instead of rejecting. */
+export function realpathWithTimeout(
+  sftp: SFTPWrapper,
+  targetPath: string,
+  timeoutMs: number = 3000
+): Promise<string | null> {
+  return new Promise((resolve) => {
+    const timer = setTimeout(() => resolve(null), timeoutMs);
+    sftp.realpath(targetPath, (err, absPath) => {
+      clearTimeout(timer);
+      resolve(err || !absPath ? null : absPath);
+    });
+  });
 }
 
 /** stat() that resolves null on error or timeout instead of rejecting. */

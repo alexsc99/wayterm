@@ -3,10 +3,43 @@ import { RemoteFileItem } from '../../../src/types';
 import { PoolEntry } from './types';
 import { escapeShellPath, execCommand } from './remoteExec';
 import { listDirectoryViaExec } from './execListing';
-import { deleteDirectoryRecursiveSFTP, normalizeSftpRemotePath, statWithTimeout } from './sftpHelpers';
+import {
+  deleteDirectoryRecursiveSFTP,
+  normalizeSftpRemotePath,
+  realpathWithTimeout,
+  statWithTimeout,
+} from './sftpHelpers';
 
 // Remote file-manager operations on one pooled connection.
 // Each uses the SFTP subsystem when available, otherwise shell commands over exec.
+
+function cleanAbsolutePath(absPath: string): string {
+  return path.posix.normalize(absPath).replace(/(.)\/+$/, '$1');
+}
+
+/**
+ * Absolute form of a remote directory, so the file manager can navigate above the start
+ * directory. Absolute input is only cleaned up lexically (symlinked directories keep their
+ * name); `.`, `..`, `~` and other relative paths are resolved by the server. Returns the
+ * input unchanged when the server cannot resolve it, leaving the error to the listing.
+ */
+export async function resolveDirectoryPath(entry: PoolEntry, remotePath: string): Promise<string> {
+  const target = (remotePath || '.').trim() || '.';
+  if (target.startsWith('/')) {
+    return cleanAbsolutePath(target);
+  }
+
+  if (entry.mode === 'scp' || !entry.sftp) {
+    const res = await execCommand(entry.client, `cd ${escapeShellPath(target)} 2>/dev/null && pwd`, 10000);
+    const resolvedLine = res.stdout.trim().split(/\r?\n/)[0] ?? '';
+    return res.code === 0 && resolvedLine.startsWith('/') ? cleanAbsolutePath(resolvedLine) : target;
+  }
+
+  const expanded = await normalizeSftpRemotePath(entry.sftp, target);
+  const resolved = await realpathWithTimeout(entry.sftp, expanded);
+  if (resolved?.startsWith('/')) return cleanAbsolutePath(resolved);
+  return expanded;
+}
 
 export async function listDirectory(entry: PoolEntry, remotePath: string): Promise<RemoteFileItem[]> {
   if (entry.mode === 'scp' || !entry.sftp) {

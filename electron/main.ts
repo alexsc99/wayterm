@@ -385,6 +385,9 @@ function registerIpcHandlers() {
   ipcMain.handle('sftp:list', async (_, { host, remotePath }) => {
     return await sftpService.listDirectory(host, remotePath);
   });
+  ipcMain.handle('sftp:resolvePath', async (_, { host, remotePath }) => {
+    return await sftpService.resolveDirectoryPath(host, remotePath);
+  });
   ipcMain.handle('sftp:upload', async (event, { host, localPath, remotePath, transferId }) => {
     const targetWin = BrowserWindow.fromWebContents(event.sender) || win;
     if (!targetWin) throw new Error('Hauptfenster nicht verfügbar');

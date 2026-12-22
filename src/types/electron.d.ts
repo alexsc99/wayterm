@@ -76,6 +76,8 @@ declare global {
       // SFTP
       // SFTP & SCP
       listSFTP: (host: SSHHost, remotePath: string) => Promise<RemoteFileItem[]>;
+      /** Absolute form of a remote directory (`.`, `..`, `~` resolved by the server). */
+      resolveSFTPPath: (host: SSHHost, remotePath: string) => Promise<string>;
       uploadSFTP: (host: SSHHost, localPath: string, remotePath: string, transferId: string) => Promise<void>;
       downloadSFTP: (host: SSHHost, remotePath: string, localPath: string, transferId: string) => Promise<void>;
       mkdirSFTP: (host: SSHHost, remotePath: string) => Promise<void>;
