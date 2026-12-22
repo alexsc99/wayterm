@@ -40,6 +40,27 @@ function resolvePreloadPath(): string {
   return path.join(__dirname, 'preload.js');
 }
 
+/** Reloading ends every terminal session, and ⌘R is easily hit instead of ⌃R (history search). */
+async function reloadWindow(ignoreCache: boolean): Promise<void> {
+  const target = win;
+  if (!target || target.isDestroyed()) return;
+  const count = localTerminalService.sessionCount + sshService.sessionCount + serialService.sessionCount;
+  if (count > 0) {
+    const { response } = await dialog.showMessageBox(target, {
+      type: 'warning',
+      message: 'Fenster neu laden?',
+      detail: `${count === 1 ? 'Die offene Terminal-Sitzung wird' : `Alle ${count} offenen Terminal-Sitzungen werden`} dabei getrennt, laufende Befehle brechen ab.`,
+      buttons: ['Abbrechen', 'Neu laden'],
+      defaultId: 0,
+      cancelId: 0,
+      noLink: true,
+    });
+    if (response !== 1 || target.isDestroyed()) return;
+  }
+  if (ignoreCache) target.webContents.reloadIgnoringCache();
+  else target.webContents.reload();
+}
+
 function createMenu() {
   const isMac = process.platform === 'darwin';
   const template: any[] = [
@@ -76,8 +97,8 @@ function createMenu() {
     {
       label: 'Ansicht',
       submenu: [
-        { role: 'reload', label: 'Neu laden' },
-        { role: 'forceReload', label: 'Vollständig neu laden' },
+        { label: 'Neu laden', accelerator: 'CmdOrCtrl+R', click: () => void reloadWindow(false) },
+        { label: 'Vollständig neu laden', accelerator: 'Shift+CmdOrCtrl+R', click: () => void reloadWindow(true) },
         { role: 'toggleDevTools', label: 'Entwicklertools ein/ausblenden' },
         { type: 'separator' },
         { role: 'resetZoom', label: 'Normalgröße' },
@@ -388,6 +409,9 @@ function registerIpcHandlers() {
   ipcMain.handle('sftp:resolvePath', async (_, { host, remotePath }) => {
     return await sftpService.resolveDirectoryPath(host, remotePath);
   });
+  ipcMain.handle('sftp:exists', async (_, { host, remotePath }) => {
+    return await sftpService.pathExists(host, remotePath);
+  });
   ipcMain.handle('sftp:upload', async (event, { host, localPath, remotePath, transferId }) => {
     const targetWin = BrowserWindow.fromWebContents(event.sender) || win;
     if (!targetWin) throw new Error('Hauptfenster nicht verfügbar');
@@ -431,6 +455,7 @@ function registerIpcHandlers() {
   // Local Files
   ipcMain.handle('local:home', () => LocalFileService.getHomePath());
   ipcMain.handle('local:list', (_, dirPath) => LocalFileService.listDirectory(dirPath));
+  ipcMain.handle('local:exists', (_, filePath) => LocalFileService.exists(filePath));
 
   // System Info
   ipcMain.handle('system:info', () => ({

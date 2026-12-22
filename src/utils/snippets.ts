@@ -103,5 +103,14 @@ export function quoteShellPath(filePath: string): string {
   if (/^[a-zA-Z0-9_./-]+$/.test(filePath)) {
     return filePath;
   }
+  if (/\p{Cc}/u.test(filePath)) {
+    // Typed as they are, control characters act as key presses: ⌃C leaves the quotes, Return runs the rest.
+    const escaped = filePath
+      .replace(/[\\']/g, '\\$&')
+      .replace(/\p{Cc}/gu, (char) =>
+        Array.from(new TextEncoder().encode(char), (byte) => `\\${byte.toString(8).padStart(3, '0')}`).join('')
+      );
+    return `$'${escaped}'`;
+  }
   return `'${filePath.replace(/'/g, `'\\''`)}'`;
 }

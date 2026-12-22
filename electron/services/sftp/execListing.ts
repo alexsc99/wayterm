@@ -2,6 +2,7 @@ import { Client } from 'ssh2';
 import path from 'path';
 import { RemoteFileItem } from '../../../src/types';
 import { escapeShellPath, execCommand } from './remoteExec';
+import { isPlainFileName } from './remoteNames';
 
 // Directory listing for SCP/exec-only hosts: parses `ls -la` output.
 
@@ -126,7 +127,7 @@ export async function listDirectoryViaExec(client: Client, remotePath: string): 
       }
     }
 
-    if (!name || name === '.' || name === '..') {
+    if (!isPlainFileName(name)) {
       continue;
     }
 

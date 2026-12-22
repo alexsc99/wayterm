@@ -1,5 +1,6 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { SSHHost, SCPJob, TransferProgressEvent } from '../types';
+import { describeSkipped } from '../utils/transferNotice';
 import {
   Send,
   Copy,
@@ -30,6 +31,7 @@ interface SCPJobItem extends SCPJob {
   filesTransferred?: number;
   durationMs?: number;
   hostLabel?: string;
+  skipped?: string[];
 }
 
 interface ActiveSCPTransferState {
@@ -336,6 +338,7 @@ export const SCPBuilder: React.FC<SCPBuilderProps> = ({
                 bytesTransferred: result.bytesTransferred,
                 totalBytes: result.bytesTransferred,
                 filesTransferred: result.filesTransferred,
+                skipped: result.skipped,
                 durationMs: result.durationMs,
                 completedAt,
               }
@@ -782,6 +785,9 @@ export const SCPBuilder: React.FC<SCPBuilderProps> = ({
                       >
                         {job.error}
                       </div>
+                    )}
+                    {job.skipped && job.skipped.length > 0 && (
+                      <div className="text-[11px] mt-1 text-amber-400">{describeSkipped(job.skipped)}</div>
                     )}
                   </div>
                 </div>

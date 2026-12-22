@@ -1,5 +1,12 @@
+import { execFileSync } from 'child_process';
+import fs from 'fs';
 import { describe, expect, it } from 'vitest';
-import { DEFAULT_SNIPPETS, extractSnippetVariables, fillSnippetTemplate } from '../src/utils/snippets';
+import {
+  DEFAULT_SNIPPETS,
+  extractSnippetVariables,
+  fillSnippetTemplate,
+  quoteShellPath,
+} from '../src/utils/snippets';
 
 describe('extractSnippetVariables', () => {
   it('returns an empty list without placeholders', () => {
@@ -73,5 +80,27 @@ describe('fillSnippetTemplate', () => {
 
   it('ignores inherited object properties', () => {
     expect(fillSnippetTemplate('{{toString:t}}', {})).toBe('t');
+  });
+});
+
+describe('quoteShellPath', () => {
+  const shells = ['/bin/zsh', '/bin/bash'].filter((shell) => fs.existsSync(shell));
+
+  it('leaves simple paths readable', () => {
+    expect(quoteShellPath('/Users/ich/log-1.txt')).toBe('/Users/ich/log-1.txt');
+    expect(quoteShellPath('/Users/ich/Meine Datei.txt')).toBe("'/Users/ich/Meine Datei.txt'");
+  });
+
+  it.each(shells)('gives %s the exact name without pressing a key', (shell) => {
+    for (const name of [
+      "/tmp/it's $HOME `id` \\n.txt",
+      '/tmp/zwei\nZeilen\r.txt',
+      "/tmp/\x03rm '-rf' x\r\x1b\\1",
+      '/tmp/Übung\u0085\x7f.txt',
+    ]) {
+      const quoted = quoteShellPath(name);
+      expect(quoted).not.toMatch(/\p{Cc}/u);
+      expect(execFileSync(shell, ['-c', `printf %s ${quoted}`], { env: {} }).toString()).toBe(name);
+    }
   });
 });

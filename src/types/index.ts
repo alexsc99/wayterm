@@ -11,12 +11,21 @@ export interface SSHHost {
   createdAt: number;
   /** ID of another saved host used as ProxyJump (its credentials are used for the hop). */
   jumpHostId?: string;
+  /** Entered secrets of jump hosts by host id, for a connection attempt only; never stored. */
+  jumpSecrets?: Record<string, Pick<SSHHost, 'password' | 'passphrase'>>;
   /** Forward the local ssh-agent (SSH_AUTH_SOCK) to the server. */
   agentForwarding?: boolean;
   /** Port forwards opened together with every terminal session to this host. */
   portForwards?: PortForward[];
   /** Start the remote shell with Wayterm's shell integration (OSC 7/133); opt-in, uses an exec channel. */
   shellIntegration?: boolean;
+}
+
+/** Host read from ~/.ssh/config. */
+export interface SSHConfigHost {
+  host: SSHHost;
+  /** Proxy setting of the entry that has no counterpart here, as written in the file. */
+  unsupportedProxy?: string;
 }
 
 /** local = ssh -L, remote = ssh -R, dynamic = ssh -D (SOCKS5). */
@@ -112,6 +121,13 @@ export interface RemoteFileItem {
   permissions: string;
 }
 
+/** Content of a remote file opened in the editor. */
+export interface RemoteTextFile {
+  content: string;
+  /** False: the bytes are not valid UTF-8, so saving the decoded text would damage the file. */
+  isUtf8: boolean;
+}
+
 export interface LocalFileItem {
   name: string;
   path: string;
@@ -148,6 +164,8 @@ export interface SCPTransferResult {
   filesTransferred: number;
   bytesTransferred: number;
   durationMs: number;
+  /** Folder downloads: entries that had to be left out. */
+  skipped?: string[];
 }
 
 export interface SCPJob {

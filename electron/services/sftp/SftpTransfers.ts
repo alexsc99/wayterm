@@ -1,12 +1,38 @@
-import { SFTPWrapper } from 'ssh2';
+import { SFTPWrapper, utils } from 'ssh2';
 import fs from 'fs';
 import path from 'path';
 import { BrowserWindow } from 'electron';
-import { ActiveTransferControl, PoolEntry } from './types';
+import { ActiveTransferControl, PoolEntry, TransferStats } from './types';
 import { ConnectionPool } from './ConnectionPool';
 import { emitProgress } from './TransferRegistry';
 import { collectLocalTree } from './localTree';
-import { ensureRemoteDirSFTP, normalizeSftpRemotePath } from './sftpHelpers';
+import { assertPlainFileName } from './remoteNames';
+import {
+  createFileWithMode,
+  ensureRemoteDirSFTP,
+  normalizeSftpRemotePath,
+  realpathWithTimeout,
+  statWithTimeout,
+} from './sftpHelpers';
+
+const TYPE_MASK = 0o170000;
+const DIRECTORY = 0o040000;
+const REGULAR_FILE = 0o100000;
+const LINK_TIMEOUT_MS = 15_000;
+
+interface RemoteTreeItem {
+  remotePath: string;
+  relativePath: string;
+  isDirectory: boolean;
+  size: number;
+  mtimeSec: number;
+}
+
+/** The server refuses this one entry (missing or not readable); the rest of a folder is still fine. */
+function isEntryUnavailable(err: unknown): boolean {
+  const code = err instanceof Error && 'code' in err ? err.code : undefined;
+  return code === utils.sftp.STATUS_CODE.NO_SUCH_FILE || code === utils.sftp.STATUS_CODE.PERMISSION_DENIED;
+}
 
 /**
  * File/directory upload and download over the SFTP subsystem (fastPut/fastGet).
@@ -21,6 +47,7 @@ export class SftpTransfers {
     localFilePath: string,
     remoteFilePath: string,
     fileSize: number,
+    fileMode: number,
     preserveTimes: boolean,
     mtimeSec: number,
     atimeSec: number,
@@ -32,10 +59,12 @@ export class SftpTransfers {
     }
 
     const fileName = path.basename(localFilePath);
+    // 644 is what servers use anyway; the extra round trip is only needed for other permissions.
+    if (fileMode !== 0o644) await createFileWithMode(sftp, remoteFilePath, fileMode);
 
     if (fileSize === 0) {
       await new Promise<void>((resolve, reject) => {
-        sftp.writeFile(remoteFilePath, Buffer.alloc(0), (err) => {
+        sftp.writeFile(remoteFilePath, Buffer.alloc(0), { flag: 'w' }, (err) => {
           if (err) return reject(err);
           resolve();
         });
@@ -113,7 +142,7 @@ export class SftpTransfers {
     preserveTimes: boolean,
     control: ActiveTransferControl,
     window?: BrowserWindow | null
-  ): Promise<{ filesTransferred: number; bytesTransferred: number }> {
+  ): Promise<TransferStats> {
     const sftp = entry.sftp;
     if (!sftp) {
       throw new Error('SFTP-Session nicht verfügbar.');
@@ -137,6 +166,7 @@ export class SftpTransfers {
         resolvedLocalPath,
         targetRemote,
         total,
+        stat.mode & 0o777,
         preserveTimes,
         Math.floor(stat.mtimeMs / 1000),
         Math.floor(stat.atimeMs / 1000),
@@ -186,6 +216,7 @@ export class SftpTransfers {
           item.localPath,
           remoteItemPath,
           item.size,
+          item.mode,
           preserveTimes,
           item.mtimeSec,
           item.atimeSec,
@@ -316,69 +347,78 @@ export class SftpTransfers {
     }
   }
 
+  /**
+   * Lists a remote directory for a download. Symlinks are followed, as in the file list and in SCP
+   * mode. What cannot be downloaded is left out and reported in `skipped`.
+   */
   private async collectRemoteTreeSFTP(
     sftp: SFTPWrapper,
     rootRemotePath: string,
     control: ActiveTransferControl
-  ): Promise<{
-    items: Array<{
-      remotePath: string;
-      relativePath: string;
-      isDirectory: boolean;
-      size: number;
-      mtimeSec: number;
-    }>;
-    totalBytes: number;
-    fileCount: number;
-  }> {
-    const items: Array<{
-      remotePath: string;
-      relativePath: string;
-      isDirectory: boolean;
-      size: number;
-      mtimeSec: number;
-    }> = [];
+  ): Promise<{ items: RemoteTreeItem[]; totalBytes: number; fileCount: number; skipped: string[] }> {
+    const items: RemoteTreeItem[] = [];
+    const skipped: string[] = [];
     let totalBytes = 0;
     let fileCount = 0;
 
-    const walk = async (currRemote: string, relPath: string) => {
+    // `ancestors` are the real paths down to the current directory; reaching one again is a link loop.
+    const walk = async (currRemote: string, relPath: string, ancestors: string[]) => {
       if (control.cancelled) throw new Error('Übertragung abgebrochen');
       const list = await new Promise<
         Array<{ filename: string; attrs: { mode: number; size: number; mtime: number } }>
       >((resolve, reject) => {
         sftp.readdir(currRemote, (err, entries) => {
-          if (err) return reject(err);
-          resolve(entries || []);
+          if (!err) return resolve(entries || []);
+          if (!relPath || !isEntryUnavailable(err)) return reject(err);
+          skipped.push(relPath);
+          resolve([]);
         });
       });
 
       for (const entry of list) {
         if (control.cancelled) throw new Error('Übertragung abgebrochen');
         if (entry.filename === '.' || entry.filename === '..') continue;
+        assertPlainFileName(entry.filename);
         const fullRemote = path.posix.join(currRemote, entry.filename);
-        const childRel = relPath ? path.posix.join(relPath, entry.filename) : entry.filename;
-        const fileType = entry.attrs.mode & 0o170000;
-        const isDir = fileType === 0o040000;
+        const childRel = path.posix.join(relPath, entry.filename);
+        let attrs: { mode: number; size: number; mtime: number } | null = entry.attrs;
+        let realPath: string | null = path.posix.join(ancestors[ancestors.length - 1], entry.filename);
+        let type = attrs.mode & TYPE_MASK;
+
+        if (type !== DIRECTORY && type !== REGULAR_FILE) {
+          attrs = await statWithTimeout(sftp, fullRemote, LINK_TIMEOUT_MS);
+          type = (attrs?.mode ?? 0) & TYPE_MASK;
+          if (type === DIRECTORY) realPath = await realpathWithTimeout(sftp, fullRemote, LINK_TIMEOUT_MS);
+        }
+
+        // Servers that report no file type at all (0) are given the benefit of the doubt.
+        const isFile = type === REGULAR_FILE || type === 0;
+        const isDirectory = type === DIRECTORY && realPath !== null && !ancestors.includes(realPath);
+        if (!attrs || (!isFile && !isDirectory)) {
+          skipped.push(childRel);
+          continue;
+        }
 
         items.push({
           remotePath: fullRemote,
           relativePath: childRel,
-          isDirectory: isDir,
-          size: isDir ? 0 : entry.attrs.size,
-          mtimeSec: entry.attrs.mtime,
+          isDirectory,
+          size: isDirectory ? 0 : attrs.size,
+          mtimeSec: attrs.mtime,
         });
 
-        if (isDir) {
-          await walk(fullRemote, childRel);
+        if (isDirectory) {
+          await walk(fullRemote, childRel, [...ancestors, realPath as string]);
         } else {
-          totalBytes += entry.attrs.size;
+          totalBytes += attrs.size;
           fileCount++;
         }
       }
     };
 
-    await walk(rootRemotePath, '');
-    return { items, totalBytes, fileCount };
+    const realRoot = await realpathWithTimeout(sftp, rootRemotePath, LINK_TIMEOUT_MS);
+    await walk(rootRemotePath, '', [realRoot ?? rootRemotePath]);
+    return { items, totalBytes, fileCount, skipped };
   }
 
   public async downloadViaSFTP(
@@ -389,7 +429,7 @@ export class SftpTransfers {
     preserveTimes: boolean,
     control: ActiveTransferControl,
     window?: BrowserWindow | null
-  ): Promise<{ filesTransferred: number; bytesTransferred: number }> {
+  ): Promise<TransferStats> {
     const sftp = entry.sftp;
     if (!sftp) {
       throw new Error('SFTP-Session nicht verfügbar.');
@@ -469,7 +509,9 @@ export class SftpTransfers {
       const localItemPath = path.join(resolvedLocalPath, ...item.relativePath.split('/'));
       if (item.isDirectory) {
         await fs.promises.mkdir(localItemPath, { recursive: true });
-      } else {
+        continue;
+      }
+      try {
         await this.sftpGetSingleFile(
           sftp,
           entry,
@@ -502,6 +544,9 @@ export class SftpTransfers {
           }
         );
         filesTransferred++;
+      } catch (err: unknown) {
+        if (control.cancelled || !isEntryUnavailable(err)) throw err;
+        tree.skipped.push(item.relativePath);
       }
     }
     if (control.cancelled) throw new Error('Übertragung abgebrochen');
@@ -514,6 +559,6 @@ export class SftpTransfers {
       protocol: 'sftp',
     });
 
-    return { filesTransferred, bytesTransferred: transferred };
+    return { filesTransferred, bytesTransferred: transferred, skipped: tree.skipped };
   }
 }

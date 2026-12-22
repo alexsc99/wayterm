@@ -1,10 +1,11 @@
-import { Client, ConnectConfig, utils } from 'ssh2';
+import { Client, ConnectConfig, ServerHostKeyAlgorithm, utils } from 'ssh2';
 import net from 'net';
 import fs from 'fs';
 import os from 'os';
 import path from 'path';
 import { Duplex } from 'stream';
 import { SSHHost } from '../../src/types';
+import { describeHost, jumpHostErrorPrefix } from '../../src/utils/credentials';
 import { HostKeyVerifier } from './HostKeyVerifier';
 
 /** TCP connect (direct or through a jump host) must succeed within this time. */
@@ -37,10 +38,6 @@ export interface SshLink {
   close: () => void;
 }
 
-function describeHost(host: SSHHost): string {
-  return host.label && host.label !== host.hostname ? `„${host.label}“ (${host.hostname})` : `„${host.hostname}“`;
-}
-
 export function formatSshError(host: SSHHost, message: string): string {
   if (host.authType === 'key' && KEY_PASSPHRASE_ERROR.test(message)) return PASSPHRASE_MESSAGE;
   if (message.includes('All configured authentication methods failed')) {
@@ -70,8 +67,33 @@ export function resolveJumpChain(host: SSHHost, hosts: SSHHost[]): SSHHost[] {
   return chain;
 }
 
+const HOST_KEY_ALGORITHMS: ServerHostKeyAlgorithm[] = [
+  'ssh-ed25519',
+  'ecdsa-sha2-nistp256',
+  'ecdsa-sha2-nistp384',
+  'ecdsa-sha2-nistp521',
+  'rsa-sha2-512',
+  'rsa-sha2-256',
+  'ssh-rsa',
+  'ssh-dss',
+];
+
+/**
+ * Puts the stored key type first, like OpenSSH. Otherwise a server that gets an additional key
+ * would present that one, which looks like a changed host key.
+ */
+function orderHostKeyAlgorithms(knownKeyType: string | undefined): ServerHostKeyAlgorithm[] {
+  // One RSA key serves three signature algorithms.
+  const isKnown = (algorithm: string): boolean =>
+    algorithm === knownKeyType || (knownKeyType === 'ssh-rsa' && algorithm.startsWith('rsa-sha2-'));
+  return [
+    ...HOST_KEY_ALGORITHMS.filter(isKnown),
+    ...HOST_KEY_ALGORITHMS.filter((algorithm) => !isKnown(algorithm)),
+  ];
+}
+
 /** Auth, algorithms and keepalive shared by terminal and file-transfer connections. */
-export function buildConnectConfig(host: SSHHost): ConnectConfig {
+function buildConnectConfig(host: SSHHost, knownKeyType: string | undefined): ConnectConfig {
   const config: ConnectConfig = {
     host: host.hostname,
     port: host.port || 22,
@@ -79,18 +101,7 @@ export function buildConnectConfig(host: SSHHost): ConnectConfig {
     keepaliveInterval: 15000,
     keepaliveCountMax: 3,
     tryKeyboard: true,
-    algorithms: {
-      serverHostKey: [
-        'ssh-ed25519',
-        'ecdsa-sha2-nistp256',
-        'ecdsa-sha2-nistp384',
-        'ecdsa-sha2-nistp521',
-        'rsa-sha2-512',
-        'rsa-sha2-256',
-        'ssh-rsa',
-        'ssh-dss',
-      ],
-    },
+    algorithms: { serverHostKey: orderHostKeyAlgorithms(knownKeyType) },
   };
   if (process.env.SSH_AUTH_SOCK) config.agent = process.env.SSH_AUTH_SOCK;
 
@@ -210,8 +221,8 @@ function forwardThroughJump(jump: Client, jumpHost: SSHHost, hostname: string, p
 }
 
 function handshake(client: Client, host: SSHHost, sock: Duplex, options: SshConnectOptions, agentForward: boolean): Promise<void> {
-  const config = buildConnectConfig(host);
   const port = host.port || 22;
+  const config = buildConnectConfig(host, options.hostKeyVerifier.knownKeyType(host.hostname, port));
   return abortable<void>(options.signal, (resolve, reject) => {
     let settled = false;
     let hostKeyError: string | null = null;
@@ -291,7 +302,8 @@ function closeClient(client: Client): void {
  * Every hop is host-key verified. When the target or any hop closes, all clients are closed.
  */
 export async function connectSsh(host: SSHHost, options: SshConnectOptions): Promise<SshLink> {
-  const chain = host.jumpHostId ? resolveJumpChain(host, options.resolveHosts()) : [host];
+  const chain = (host.jumpHostId ? resolveJumpChain(host, options.resolveHosts()) : [host])
+    .map((hop) => ({ ...hop, ...host.jumpSecrets?.[hop.id] }));
   const clients: Client[] = [];
   let closed = false;
   const close = (): void => {
@@ -320,7 +332,7 @@ export async function connectSsh(host: SSHHost, options: SshConnectOptions): Pro
       } catch (error) {
         const message = error instanceof Error ? error.message : String(error);
         if (isTarget || message === ABORT_MESSAGE) throw error;
-        throw new Error(`Jump-Host ${describeHost(hop)}: ${message}`);
+        throw new Error(jumpHostErrorPrefix(hop) + message);
       }
     }
   } catch (error) {

@@ -3,7 +3,7 @@ import path from 'path';
 import os from 'os';
 import crypto from 'crypto';
 import { app, dialog, safeStorage } from 'electron';
-import { PortForward, PortForwardType, SSHHost } from '../../src/types';
+import { PortForward, PortForwardType, SSHConfigHost, SSHHost } from '../../src/types';
 
 const FORWARD_TYPES: readonly PortForwardType[] = ['local', 'remote', 'dynamic'];
 
@@ -315,7 +315,7 @@ export class HostStore {
   }
 
   // Reads ~/.ssh/config to discover existing SSH hosts
-  public getSSHConfigHosts(): Partial<SSHHost>[] {
+  public getSSHConfigHosts(): SSHConfigHost[] {
     try {
       const sshDir = path.join(os.homedir(), '.ssh');
       const configPath = path.join(sshDir, 'config');
@@ -328,8 +328,12 @@ export class HostStore {
         username?: string;
         keyPath?: string;
         forwardAgent?: boolean;
-        proxyJump?: string;
+        proxy?: ProxySetting;
         forwards: Omit<PortForward, 'id'>[];
+      }
+      interface ProxySetting {
+        directive: 'ProxyJump' | 'ProxyCommand';
+        value: string;
       }
 
       // [bind_address:]port, [ipv6]:port or host/port; empty or '*' bind means all interfaces.
@@ -529,8 +533,11 @@ export class HostStore {
               }
             } else if (key === 'forwardagent') {
               if (currentBlock.forwardAgent === undefined) currentBlock.forwardAgent = value.toLowerCase() === 'yes';
-            } else if (key === 'proxyjump') {
-              if (value && currentBlock.proxyJump === undefined) currentBlock.proxyJump = value;
+            } else if (key === 'proxyjump' || key === 'proxycommand') {
+              // The two compete, the first one wins.
+              if (value && currentBlock.proxy === undefined) {
+                currentBlock.proxy = { directive: key === 'proxyjump' ? 'ProxyJump' : 'ProxyCommand', value };
+              }
             } else if (key === 'localforward' || key === 'remoteforward' || key === 'dynamicforward') {
               // Forwards accumulate across all matching blocks, like OpenSSH.
               const type: PortForwardType = key === 'localforward' ? 'local' : key === 'remoteforward' ? 'remote' : 'dynamic';
@@ -584,14 +591,14 @@ export class HostStore {
         return true;
       };
 
-      const entries: { host: Partial<SSHHost>; proxyJump?: string }[] = [];
-      for (const label of concreteLabels) {
+      const localUsername = os.userInfo().username;
+      const readEntry = (label: string): SSHConfigHost & { proxy?: ProxySetting } => {
         let hostname: string | undefined;
         let port: number | undefined;
         let username: string | undefined;
         let keyPath: string | undefined;
         let forwardAgent: boolean | undefined;
-        let proxyJump: string | undefined;
+        let proxy: ProxySetting | undefined;
         const forwardBlocks = new Set<ParsedConfigBlock>();
 
         // 1. Apply specific & wildcard (non-'*') blocks using OpenSSH first-match-wins semantics
@@ -602,7 +609,7 @@ export class HostStore {
           if (username === undefined && block.username !== undefined) username = block.username;
           if (keyPath === undefined && block.keyPath !== undefined) keyPath = block.keyPath;
           if (forwardAgent === undefined && block.forwardAgent !== undefined) forwardAgent = block.forwardAgent;
-          if (proxyJump === undefined && block.proxyJump !== undefined) proxyJump = block.proxyJump;
+          if (proxy === undefined && block.proxy !== undefined) proxy = block.proxy;
           forwardBlocks.add(block);
         }
 
@@ -613,39 +620,87 @@ export class HostStore {
           if (username === undefined && block.username !== undefined) username = block.username;
           if (keyPath === undefined && block.keyPath !== undefined) keyPath = block.keyPath;
           if (forwardAgent === undefined && block.forwardAgent !== undefined) forwardAgent = block.forwardAgent;
-          if (proxyJump === undefined && block.proxyJump !== undefined) proxyJump = block.proxyJump;
+          if (proxy === undefined && block.proxy !== undefined) proxy = block.proxy;
           forwardBlocks.add(block);
         }
 
-        const targetHost = (hostname ? hostname.replace(/%h/g, label) : label).trim();
-        if (!targetHost) continue;
-
+        const targetHost = (hostname ? hostname.replace(/%h/g, label) : label).trim() || label;
         const portForwards = [...forwardBlocks].flatMap((block) => block.forwards).map((forward) => ({ ...forward, id: newId() }));
-        entries.push({
+        return {
           host: {
             id: newId(),
             label,
             hostname: targetHost,
             port: port ?? 22,
-            username: username ?? 'root',
+            username: username ?? localUsername,
             authType: keyPath ? 'key' : 'password',
+            createdAt: Date.now(),
             ...(keyPath ? { keyPath } : {}),
             ...(forwardAgent ? { agentForwarding: true } : {}),
             ...(portForwards.length > 0 ? { portForwards } : {}),
           },
-          proxyJump,
-        });
-      }
+          proxy,
+        };
+      };
+      type ConfigEntry = ReturnType<typeof readEntry>;
+      const entries = new Map(concreteLabels.map((label) => [label, readEntry(label)]));
 
-      // ProxyJump maps to jumpHostId only for a single alias imported in the same run.
-      for (const entry of entries) {
-        const alias = entry.proxyJump?.trim();
-        if (!alias || alias.includes(',')) continue;
-        const jump = entries.find((candidate) => candidate !== entry && candidate.host.label === alias);
-        if (jump) entry.host.jumpHostId = jump.host.id;
-      }
+      const leadsTo = (from: ConfigEntry, to: ConfigEntry): boolean => {
+        const seen = new Set<ConfigEntry>();
+        for (let hop: ConfigEntry | undefined = from; hop && !seen.has(hop);) {
+          if (hop === to) return true;
+          seen.add(hop);
+          const nextId: string | undefined = hop.host.jumpHostId;
+          hop = [...entries.values()].find((entry) => entry.host.id === nextId);
+        }
+        return false;
+      };
 
-      return entries.map((entry) => entry.host);
+      /** Entry for one hop, `[user@]host[:port]`; `via` is the hop before it. Null if the hop is not understood. */
+      const jumpEntry = (hop: string, via: ConfigEntry | null): ConfigEntry | null => {
+        const match = hop.replace(/^ssh:\/\//i, '').match(/^(?:([^%]+)@)?(?:\[([^\]%]+)\]|([^:@[\]%]+))(?::(\d+))?$/);
+        const port = match?.[4] === undefined ? undefined : parsePort(match[4]);
+        if (!match || port === null) return null;
+        const name = match[2] ?? match[3];
+        const alias = entries.get(name);
+        const base = alias ?? readEntry(name);
+        const host = { ...base.host, username: match[1] ?? base.host.username, port: port ?? base.host.port };
+        if (alias && host.username === alias.host.username && host.port === alias.host.port) {
+          if (!via) return alias;
+          linkJumpHosts(alias);
+          if (alias.host.jumpHostId === via.host.id) return alias;
+        }
+        // Other user, port or way there than the alias: needs an entry of its own.
+        const label = via ? `${hop} über ${via.host.label}` : hop;
+        const existing = entries.get(label);
+        if (existing) return existing;
+        const entry: ConfigEntry = {
+          host: { ...host, id: newId(), label, jumpHostId: via?.host.id },
+          proxy: via ? undefined : base.proxy,
+        };
+        entries.set(label, entry);
+        linkJumpHosts(entry);
+        return entry;
+      };
+
+      /** `ProxyJump a,b` connects to a, from there to b and from there to the host. */
+      const linked = new Set<ConfigEntry>();
+      const linkJumpHosts = (entry: ConfigEntry): void => {
+        if (linked.has(entry)) return;
+        linked.add(entry);
+        if (!entry.proxy || entry.proxy.value.toLowerCase() === 'none') return;
+        const { directive, value } = entry.proxy;
+        let via: ConfigEntry | null = null;
+        for (const hop of directive === 'ProxyJump' ? value.split(',') : []) {
+          via = jumpEntry(hop.trim(), via);
+          if (!via) break;
+        }
+        if (!via) entry.unsupportedProxy = `${directive} ${value}`;
+        else if (!leadsTo(via, entry)) entry.host.jumpHostId = via.host.id;
+      };
+      for (const entry of [...entries.values()]) linkJumpHosts(entry);
+
+      return Array.from(entries.values(), ({ host, unsupportedProxy }) => ({ host, unsupportedProxy }));
     } catch (err) {
       console.error('Failed to parse ~/.ssh/config:', err);
       return [];

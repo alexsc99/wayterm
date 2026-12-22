@@ -280,6 +280,10 @@ export class LocalTerminalService {
     }
   }
 
+  public get sessionCount(): number {
+    return this.terminals.size;
+  }
+
   public killAll(): void {
     const entries = Array.from(this.terminals.entries());
     for (const [sessionId, session] of entries) {

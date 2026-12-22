@@ -307,6 +307,10 @@ export class SerialService {
     }
   }
 
+  public get sessionCount(): number {
+    return this.sessions.size;
+  }
+
   public disconnectAll(): void {
     for (const sessionId of Array.from(this.sessions.keys())) {
       try {

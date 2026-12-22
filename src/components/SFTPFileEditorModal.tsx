@@ -1,85 +1,124 @@
-import React, { useState, useEffect, useRef } from 'react';
-import { FileText, Save, X, Check, AlertCircle, RefreshCw, Copy } from 'lucide-react';
+import React, { useState, useRef } from 'react';
+import { FileText, Save, X, Check, AlertCircle, RefreshCw } from 'lucide-react';
 
 interface SFTPFileEditorModalProps {
-  isOpen: boolean;
   onClose: () => void;
   fileName: string;
   filePath: string;
+  /** Read once when the editor opens; mount a new instance (`key`) for another file. */
   initialContent: string;
   onSave: (newContent: string) => Promise<void>;
-  isSaving?: boolean;
-  readOnly?: boolean;
+  /** Why the file is shown without editing; undefined = editable. */
+  readOnlyReason?: string;
 }
 
 export const SFTPFileEditorModal: React.FC<SFTPFileEditorModalProps> = ({
-  isOpen,
   onClose,
   fileName,
   filePath,
   initialContent,
   onSave,
-  isSaving = false,
-  readOnly = false,
+  readOnlyReason,
 }) => {
-  const [content, setContent] = useState(initialContent);
-  const [hasChanges, setHasChanges] = useState(false);
+  // A textarea only hands out LF. Files that use CRLF throughout get it back when saving.
+  const [usesCrlf] = useState(() => initialContent.includes('\r\n') && !/(^|[^\r])\n/.test(initialContent));
+  const [content, setContent] = useState(() => initialContent.replace(/\r\n?/g, '\n'));
+  const [savedContent, setSavedContent] = useState(content);
+  const [isSaving, setIsSaving] = useState(false);
   const [saveSuccess, setSaveSuccess] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [confirmingClose, setConfirmingClose] = useState(false);
+  const gutterRef = useRef<HTMLDivElement>(null);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
+  // Text of a ⌘S pressed while a save is still running; it is saved right after that.
+  const queuedSaveRef = useRef<string | null>(null);
+  const hasChanges = content !== savedContent;
 
-  useEffect(() => {
-    setContent(initialContent);
-    setHasChanges(false);
-    setError(null);
-  }, [initialContent, isOpen]);
-
-  // Handle Tab and Cmd+S
-  const handleKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
-    if (e.metaKey && e.key === 's') {
-      e.preventDefault();
-      handleSave();
-      return;
+  const handleSave = async (): Promise<boolean> => {
+    if (readOnlyReason) return false;
+    if (isSaving) {
+      queuedSaveRef.current = content;
+      return false;
     }
-
-    if (e.key === 'Tab') {
-      e.preventDefault();
-      const target = e.currentTarget;
-      const start = target.selectionStart;
-      const end = target.selectionEnd;
-
-      const newContent = content.substring(0, start) + '  ' + content.substring(end);
-      setContent(newContent);
-      setHasChanges(true);
-
-      requestAnimationFrame(() => {
-        target.selectionStart = target.selectionEnd = start + 2;
-      });
-    }
-  };
-
-  const handleSave = async () => {
-    if (readOnly || isSaving) return;
+    if (!hasChanges) return false;
     setError(null);
+    setIsSaving(true);
     try {
-      await onSave(content);
-      setHasChanges(false);
+      let saved = savedContent;
+      let next: string | null = content;
+      while (next !== null && next !== saved) {
+        queuedSaveRef.current = null;
+        await onSave(usesCrlf ? next.replace(/\n/g, '\r\n') : next);
+        // Text typed while saving differs from this and stays marked as changed.
+        setSavedContent(next);
+        saved = next;
+        next = queuedSaveRef.current;
+      }
       setSaveSuccess(true);
       setTimeout(() => setSaveSuccess(false), 2500);
+      return true;
     } catch (err: unknown) {
       const msg = err instanceof Error ? err.message : String(err);
       setError(`Speichern fehlgeschlagen: ${msg}`);
+      return false;
+    } finally {
+      setIsSaving(false);
     }
   };
 
-  if (!isOpen) return null;
+  const requestClose = () => {
+    if (hasChanges) setConfirmingClose(true);
+    else onClose();
+  };
+
+  const continueEditing = () => {
+    setConfirmingClose(false);
+    textareaRef.current?.focus();
+  };
+
+  const discardChanges = () => {
+    queuedSaveRef.current = null;
+    onClose();
+  };
+
+  const handleSaveAndClose = async () => {
+    if (!hasChanges || (await handleSave())) onClose();
+    else continueEditing();
+  };
+
+  const handleKeyDown = (e: React.KeyboardEvent) => {
+    if (e.key === 'Escape') {
+      e.preventDefault();
+      if (confirmingClose) continueEditing();
+      else requestClose();
+    } else if (e.metaKey && e.key === 's') {
+      e.preventDefault();
+      if (!confirmingClose) void handleSave();
+    }
+  };
+
+  const handleTab = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
+    if (e.key !== 'Tab' || readOnlyReason) return;
+    e.preventDefault();
+    const target = e.currentTarget;
+    const start = target.selectionStart;
+    const end = target.selectionEnd;
+    setContent(content.substring(0, start) + '  ' + content.substring(end));
+    requestAnimationFrame(() => {
+      target.selectionStart = target.selectionEnd = start + 2;
+    });
+  };
 
   const lines = content.split('\n');
   const lineCount = lines.length;
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 backdrop-blur-sm p-4">
-      <div className="bg-zinc-900 border border-zinc-800 rounded-2xl w-full max-w-4xl h-[85vh] shadow-2xl overflow-hidden flex flex-col animate-in fade-in zoom-in-95 duration-150">
+    <div
+      tabIndex={-1}
+      onKeyDown={handleKeyDown}
+      className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 backdrop-blur-sm p-4 outline-none"
+    >
+      <div className="relative bg-zinc-900 border border-zinc-800 rounded-2xl w-full max-w-4xl h-[85vh] shadow-2xl overflow-hidden flex flex-col animate-in fade-in zoom-in-95 duration-150">
         {/* Header */}
         <div className="flex items-center justify-between px-5 py-3 border-b border-zinc-800 bg-zinc-950/60">
           <div className="flex items-center gap-2.5 min-w-0">
@@ -94,7 +133,7 @@ export const SFTPFileEditorModal: React.FC<SFTPFileEditorModalProps> = ({
                     Geändert
                   </span>
                 )}
-                {saveSuccess && (
+                {saveSuccess && !hasChanges && (
                   <span className="px-1.5 py-0.5 rounded text-[10px] bg-emerald-500/20 text-emerald-400 border border-emerald-500/30 flex items-center gap-1">
                     <Check className="w-3 h-3" /> Gespeichert
                   </span>
@@ -106,8 +145,8 @@ export const SFTPFileEditorModal: React.FC<SFTPFileEditorModalProps> = ({
 
           <div className="flex items-center gap-2 shrink-0">
             <button
-              onClick={handleSave}
-              disabled={isSaving || readOnly || !hasChanges}
+              onClick={() => void handleSave()}
+              disabled={isSaving || Boolean(readOnlyReason) || !hasChanges}
               className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium transition-colors cursor-pointer ${
                 hasChanges
                   ? 'bg-blue-600 hover:bg-blue-500 text-white shadow-sm'
@@ -125,7 +164,7 @@ export const SFTPFileEditorModal: React.FC<SFTPFileEditorModalProps> = ({
             </button>
 
             <button
-              onClick={onClose}
+              onClick={requestClose}
               className="p-1.5 rounded-lg text-zinc-400 hover:text-zinc-200 hover:bg-zinc-800 transition-colors cursor-pointer"
               title="Schließen (Esc)"
             >
@@ -142,10 +181,20 @@ export const SFTPFileEditorModal: React.FC<SFTPFileEditorModalProps> = ({
           </div>
         )}
 
+        {readOnlyReason && (
+          <div className="px-4 py-2 bg-amber-500/10 border-b border-amber-500/20 text-xs text-amber-300 flex items-center gap-2">
+            <AlertCircle className="w-4 h-4 text-amber-400 shrink-0" />
+            <span>{readOnlyReason}</span>
+          </div>
+        )}
+
         {/* Editor Body */}
         <div className="flex-1 flex overflow-hidden bg-zinc-950 relative font-mono text-xs">
           {/* Line Numbers Gutter */}
-          <div className="w-12 py-3 px-2 bg-zinc-950 border-r border-zinc-800/80 text-zinc-600 select-none text-right font-mono overflow-hidden">
+          <div
+            ref={gutterRef}
+            className="w-12 pt-3 pb-8 px-2 bg-zinc-950 border-r border-zinc-800/80 text-zinc-600 select-none text-right font-mono overflow-hidden"
+          >
             {lines.slice(0, 5000).map((_, i) => (
               <div key={i} className="leading-5 h-5 text-[11px]">
                 {i + 1}
@@ -156,15 +205,16 @@ export const SFTPFileEditorModal: React.FC<SFTPFileEditorModalProps> = ({
           {/* Text Area */}
           <textarea
             ref={textareaRef}
+            autoFocus
             value={content}
-            readOnly={readOnly}
-            onChange={(e) => {
-              setContent(e.target.value);
-              setHasChanges(true);
+            readOnly={Boolean(readOnlyReason) || confirmingClose}
+            onChange={(e) => setContent(e.target.value)}
+            onKeyDown={handleTab}
+            onScroll={(e) => {
+              if (gutterRef.current) gutterRef.current.scrollTop = e.currentTarget.scrollTop;
             }}
-            onKeyDown={handleKeyDown}
             spellCheck={false}
-            className="flex-1 p-3 bg-transparent text-zinc-200 outline-none resize-none leading-5 font-mono overflow-y-auto whitespace-pre tab-2"
+            className="flex-1 p-3 bg-transparent text-zinc-200 focus-visible:outline-none resize-none leading-5 font-mono overflow-y-auto whitespace-pre tab-2"
           />
         </div>
 
@@ -175,7 +225,7 @@ export const SFTPFileEditorModal: React.FC<SFTPFileEditorModalProps> = ({
             <span>&bull;</span>
             <span>{content.length} Zeichen</span>
             <span>&bull;</span>
-            <span>UTF-8</span>
+            <span>{readOnlyReason ? 'Nur Ansicht' : usesCrlf ? 'UTF-8, CRLF' : 'UTF-8'}</span>
           </div>
 
           <div className="flex items-center gap-2 text-zinc-400">
@@ -184,6 +234,47 @@ export const SFTPFileEditorModal: React.FC<SFTPFileEditorModalProps> = ({
             <span>⌘S zum Speichern</span>
           </div>
         </div>
+
+        {/* Unsaved Changes */}
+        {confirmingClose && (
+          <div className="absolute inset-0 z-10 bg-black/60 flex items-center justify-center p-4">
+            <div
+              role="alertdialog"
+              aria-labelledby="sftp-editor-unsaved"
+              className="bg-zinc-900 border border-zinc-700 rounded-2xl w-full max-w-md shadow-2xl p-5 space-y-4"
+            >
+              <p id="sftp-editor-unsaved" className="text-xs text-zinc-300 leading-relaxed">
+                <span className="font-mono font-semibold text-zinc-100">{fileName}</span> enthält
+                Änderungen, die noch nicht gespeichert sind.
+              </p>
+              <div className="flex items-center justify-end gap-2 pt-2 border-t border-zinc-800">
+                <button
+                  type="button"
+                  onClick={discardChanges}
+                  className="px-3 py-1.5 text-xs text-red-300 hover:text-red-200 hover:bg-red-500/10 rounded-lg transition-colors mr-auto"
+                >
+                  Verwerfen
+                </button>
+                <button
+                  type="button"
+                  onClick={continueEditing}
+                  className="px-3 py-1.5 text-xs text-zinc-400 hover:text-zinc-200 hover:bg-zinc-800 rounded-lg transition-colors"
+                >
+                  Weiter bearbeiten
+                </button>
+                <button
+                  type="button"
+                  autoFocus
+                  disabled={isSaving}
+                  onClick={() => void handleSaveAndClose()}
+                  className="px-4 py-1.5 bg-blue-600 hover:bg-blue-500 text-white text-xs font-medium rounded-lg transition-colors shadow-sm disabled:opacity-40"
+                >
+                  Speichern und schließen
+                </button>
+              </div>
+            </div>
+          </div>
+        )}
       </div>
     </div>
   );

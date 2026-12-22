@@ -65,6 +65,20 @@ export function statWithTimeout(
   });
 }
 
+/**
+ * Creates a missing file with the given permissions, like scp does: the server applies its umask,
+ * and a file that already exists stays as it is. Errors are left to the upload that follows.
+ */
+export function createFileWithMode(sftp: SFTPWrapper, remotePath: string, mode: number): Promise<void> {
+  return new Promise((resolve) => {
+    // The upload opens the file again and needs write access for it.
+    sftp.open(remotePath, 'wx', mode | 0o200, (err, handle) => {
+      if (err) return resolve();
+      sftp.close(handle, () => resolve());
+    });
+  });
+}
+
 export async function deleteDirectoryRecursiveSFTP(sftp: SFTPWrapper, dirPath: string): Promise<void> {
   const list = await new Promise<
     Array<{ filename: string; attrs: { mode: number } }>

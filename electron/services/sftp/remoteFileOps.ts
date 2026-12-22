@@ -1,8 +1,10 @@
 import path from 'path';
-import { RemoteFileItem } from '../../../src/types';
+import { utils } from 'ssh2';
+import { RemoteFileItem, RemoteTextFile } from '../../../src/types';
 import { PoolEntry } from './types';
-import { escapeShellPath, execCommand } from './remoteExec';
+import { escapeShellPath, execCommand, execConfirmed } from './remoteExec';
 import { listDirectoryViaExec } from './execListing';
+import { isPlainFileName } from './remoteNames';
 import {
   deleteDirectoryRecursiveSFTP,
   normalizeSftpRemotePath,
@@ -58,9 +60,7 @@ export async function listDirectory(entry: PoolEntry, remotePath: string): Promi
     });
   });
 
-  const filtered = rawList.filter(
-    (item) => item.filename !== '.' && item.filename !== '..'
-  );
+  const filtered = rawList.filter((item) => isPlainFileName(item.filename));
 
   const items: RemoteFileItem[] = await Promise.all(
     filtered.map(async (item) => {
@@ -103,6 +103,28 @@ export async function listDirectory(entry: PoolEntry, remotePath: string): Promi
   });
 
   return items;
+}
+
+/** Whether a file or folder exists; errors other than "not found" are passed on. */
+export async function pathExists(entry: PoolEntry, remotePath: string): Promise<boolean> {
+  if (entry.mode === 'scp' || !entry.sftp) {
+    const answer = await execConfirmed(
+      entry.client,
+      `[ -e ${escapeShellPath(remotePath)} ] && echo 1 || echo 0`,
+      `Der Server hat nicht geantwortet, ob das Ziel existiert: ${remotePath}`
+    );
+    return answer.toString('utf8').trim() === '1';
+  }
+
+  const sftp = entry.sftp;
+  const targetPath = await normalizeSftpRemotePath(sftp, remotePath);
+  return new Promise<boolean>((resolve, reject) => {
+    sftp.stat(targetPath, (err) => {
+      if (!err) return resolve(true);
+      if ('code' in err && err.code === utils.sftp.STATUS_CODE.NO_SUCH_FILE) return resolve(false);
+      reject(err);
+    });
+  });
 }
 
 export async function createDirectory(entry: PoolEntry, remotePath: string): Promise<void> {
@@ -149,51 +171,61 @@ export async function deleteFile(entry: PoolEntry, remotePath: string): Promise<
   });
 }
 
-export async function readRemoteFile(entry: PoolEntry, remotePath: string): Promise<string> {
+/** Decodes a file for the editor; bytes that are not UTF-8 are reported instead of silently replaced. */
+function decodeRemoteText(data: Buffer): RemoteTextFile {
+  try {
+    // ignoreBOM keeps a byte order mark in the text, so it survives saving.
+    const content = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(data);
+    return { content, isUtf8: true };
+  } catch {
+    return { content: data.toString('utf8'), isUtf8: false };
+  }
+}
+
+export async function readRemoteFile(entry: PoolEntry, remotePath: string): Promise<RemoteTextFile> {
   if (entry.mode === 'scp' || !entry.sftp) {
-    const res = await execCommand(
+    const data = await execConfirmed(
       entry.client,
-      `cat ${escapeShellPath(remotePath)}`
+      `cat ${escapeShellPath(remotePath)}`,
+      `Datei konnte nicht vollständig gelesen werden: ${remotePath}`
     );
-    if (res.code !== 0) {
-      throw new Error(res.stderr.trim() || `Datei konnte nicht gelesen werden: ${remotePath}`);
-    }
-    return res.stdout;
+    return decodeRemoteText(data);
   }
 
   const sftp = entry.sftp;
   const targetPath = await normalizeSftpRemotePath(sftp, remotePath);
-  return new Promise<string>((resolve, reject) => {
-    const stream = sftp.createReadStream(targetPath, { encoding: 'utf-8' });
-    let content = '';
-    stream.on('data', (chunk: string | Buffer) => {
-      content += chunk.toString();
-    });
-    stream.on('end', () => resolve(content));
+  const data = await new Promise<Buffer>((resolve, reject) => {
+    const stream = sftp.createReadStream(targetPath);
+    const chunks: Buffer[] = [];
+    stream.on('data', (chunk: Buffer) => chunks.push(chunk));
+    stream.on('end', () => resolve(Buffer.concat(chunks)));
     stream.on('error', (err: unknown) => reject(err));
   });
+  return decodeRemoteText(data);
 }
 
+/** Replaces the content of a remote file; an existing file keeps its permissions. */
 export async function writeRemoteFile(entry: PoolEntry, remotePath: string, content: string): Promise<void> {
+  const data = Buffer.from(content, 'utf8');
   if (entry.mode === 'scp' || !entry.sftp) {
-    const res = await execCommand(
+    await execConfirmed(
       entry.client,
-      `cat > ${escapeShellPath(remotePath)} << 'EOF_WAYTERM_WRITE'\n${content}\nEOF_WAYTERM_WRITE`
+      `cat > ${escapeShellPath(remotePath)}`,
+      `Der Server hat das Speichern nicht bestätigt: ${remotePath}`,
+      data
     );
-    if (res.code !== 0) {
-      throw new Error(res.stderr.trim() || `Datei konnte nicht geschrieben werden: ${remotePath}`);
-    }
     return;
   }
 
   const sftp = entry.sftp;
   const targetPath = await normalizeSftpRemotePath(sftp, remotePath);
-  return new Promise<void>((resolve, reject) => {
-    const stream = sftp.createWriteStream(targetPath, { encoding: 'utf-8' });
-    stream.on('finish', () => resolve());
-    stream.on('error', (err: unknown) => reject(err));
-    stream.write(content, 'utf-8');
-    stream.end();
+  await new Promise<void>((resolve, reject) => {
+    // Not createWriteStream: ssh2 sets the mode to 666 on open and never emits 'finish' on current
+    // Node versions. Options without `mode` make ssh2 send no permissions at all.
+    sftp.writeFile(targetPath, data, { flag: 'w' }, (err) => {
+      if (err) return reject(err);
+      resolve();
+    });
   });
 }
 

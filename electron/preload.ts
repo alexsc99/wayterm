@@ -1,4 +1,4 @@
-import { contextBridge, ipcRenderer } from 'electron';
+import { contextBridge, ipcRenderer, webUtils } from 'electron';
 import { SSHHost, SCPTransferOptions, TransferProgressEvent, SerialConfig, PortForwardStatusEvent } from '../src/types';
 contextBridge.exposeInMainWorld('electronAPI', {
   // Hosts
@@ -58,8 +58,8 @@ contextBridge.exposeInMainWorld('electronAPI', {
       ipcRenderer.removeListener(channel, handler);
     };
   },
-  onSSHClosed: (callback: ({ sessionId }: { sessionId: string }) => void) => {
-    const handler = (_: unknown, data: { sessionId: string }) => callback(data);
+  onSSHClosed: (callback: (data: { sessionId: string; exitCode?: number }) => void) => {
+    const handler = (_: unknown, data: { sessionId: string; exitCode?: number }) => callback(data);
     ipcRenderer.on('ssh:closed', handler);
     return () => {
       ipcRenderer.removeListener('ssh:closed', handler);
@@ -113,6 +113,8 @@ contextBridge.exposeInMainWorld('electronAPI', {
     ipcRenderer.invoke('sftp:list', { host, remotePath }),
   resolveSFTPPath: (host: SSHHost, remotePath: string) =>
     ipcRenderer.invoke('sftp:resolvePath', { host, remotePath }),
+  existsSFTP: (host: SSHHost, remotePath: string) =>
+    ipcRenderer.invoke('sftp:exists', { host, remotePath }),
   uploadSFTP: (host: SSHHost, localPath: string, remotePath: string, transferId: string) =>
     ipcRenderer.invoke('sftp:upload', { host, localPath, remotePath, transferId }),
   downloadSFTP: (host: SSHHost, remotePath: string, localPath: string, transferId: string) =>
@@ -146,6 +148,8 @@ contextBridge.exposeInMainWorld('electronAPI', {
   // Local Files
   getLocalHome: () => ipcRenderer.invoke('local:home'),
   listLocalFiles: (dirPath: string) => ipcRenderer.invoke('local:list', dirPath),
+  existsLocal: (filePath: string) => ipcRenderer.invoke('local:exists', filePath),
+  getPathForFile: (file: File) => webUtils.getPathForFile(file),
 
   // System
   getSystemInfo: () => ipcRenderer.invoke('system:info'),

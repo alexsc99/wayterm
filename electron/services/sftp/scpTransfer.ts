@@ -2,11 +2,12 @@ import { Client, ClientChannel } from 'ssh2';
 import fs from 'fs';
 import path from 'path';
 import { BrowserWindow } from 'electron';
-import { ActiveTransferControl } from './types';
+import { ActiveTransferControl, TransferStats } from './types';
 import { ChannelReader } from './ChannelReader';
 import { emitProgress } from './TransferRegistry';
 import { collectLocalTree } from './localTree';
 import { escapeShellPath, execCommand } from './remoteExec';
+import { assertPlainFileName } from './remoteNames';
 
 // SCP protocol (remote `scp -t` sink / `scp -f` source) over an SSH exec channel.
 
@@ -18,7 +19,7 @@ export async function scpUpload(
   preserveTimes: boolean,
   control: ActiveTransferControl,
   window?: BrowserWindow | null
-): Promise<{ filesTransferred: number; bytesTransferred: number }> {
+): Promise<TransferStats> {
   const stat = await fs.promises.stat(resolvedLocalPath);
   const isDir = stat.isDirectory();
   const startTime = Date.now();
@@ -272,7 +273,7 @@ export async function scpDownload(
   preserveTimes: boolean,
   control: ActiveTransferControl,
   window?: BrowserWindow | null
-): Promise<{ filesTransferred: number; bytesTransferred: number }> {
+): Promise<TransferStats> {
   let isRemoteDir = recursive;
   if (!isRemoteDir) {
     const dirCheck = await execCommand(
@@ -333,6 +334,7 @@ export async function scpDownload(
   let estimatedTotalBytes = 0;
   let filesTransferred = 0;
 
+  const skipped: string[] = [];
   const dirStack: Array<{ dirPath: string; mtime?: number; atime?: number }> = [];
   let pendingTimes: { mtime: number; atime: number } | null = null;
 
@@ -351,6 +353,11 @@ export async function scpDownload(
 
       if (cmd === 1 || cmd === 2) {
         const errLine = await reader.readLine(checkCancelled);
+        // Code 1 inside a folder concerns a single entry (dangling link, not readable); the rest follows.
+        if (cmd === 1 && dirStack.length > 0) {
+          skipped.push(errLine.trim().replace(/^scp: /, ''));
+          continue;
+        }
         throw new Error(errLine.trim() || stderrText.trim() || `SCP-Download-Fehler (Code ${cmd})`);
       }
 
@@ -375,12 +382,13 @@ export async function scpDownload(
         if (!match) {
           throw new Error(`Ungültiger SCP-Verzeichnis-Header: D${dirLine}`);
         }
-        const dirName = path.basename(match[3]);
-        let targetDir: string;
-        if (dirStack.length === 0) {
-          targetDir = resolvedLocalPath;
-        } else {
-          targetDir = path.join(dirStack[dirStack.length - 1].dirPath, dirName);
+        if (!isRemoteDir) {
+          throw new Error('Download abgebrochen: Der Server hat statt der angeforderten Datei einen Ordner gesendet.');
+        }
+        let targetDir = resolvedLocalPath;
+        if (dirStack.length > 0) {
+          assertPlainFileName(match[3]);
+          targetDir = path.join(dirStack[dirStack.length - 1].dirPath, match[3]);
         }
 
         await fs.promises.mkdir(targetDir, { recursive: true });
@@ -418,7 +426,9 @@ export async function scpDownload(
         }
         const fileMode = parseInt(match[1], 8) || 0o644;
         const fileSize = parseInt(match[2], 10) || 0;
-        const fileName = path.basename(match[3]);
+        // A single file keeps the requested name, whatever name the server sends for it.
+        const fileName = dirStack.length > 0 ? match[3] : path.posix.basename(remotePath);
+        assertPlainFileName(fileName);
 
         let targetFilePath: string;
         if (dirStack.length > 0) {
@@ -511,7 +521,7 @@ export async function scpDownload(
       protocol: 'scp',
     });
 
-    return { filesTransferred, bytesTransferred: transferredBytes };
+    return { filesTransferred, bytesTransferred: transferredBytes, skipped };
   } finally {
     const idx = control.abortCallbacks.indexOf(abortChannel);
     if (idx !== -1) control.abortCallbacks.splice(idx, 1);

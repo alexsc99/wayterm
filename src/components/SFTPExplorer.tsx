@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useRef } from 'react';
-import { SSHHost, RemoteFileItem, LocalFileItem } from '../types';
+import { SSHHost, RemoteFileItem, RemoteTextFile, LocalFileItem } from '../types';
 import {
   FolderGit2,
   Folder,
@@ -14,11 +14,8 @@ import {
   HardDrive,
   Cloud,
   CheckCircle,
-  Lock,
   AlertCircle,
   X,
-  Eye,
-  EyeOff,
   Terminal,
   Send,
   Copy,
@@ -27,8 +24,18 @@ import {
 } from 'lucide-react';
 import { SFTPFileEditorModal } from './SFTPFileEditorModal';
 import { SFTPPathBar } from './SFTPPathBar';
+import { OverwriteConfirmModal, type OverwriteChoice } from './OverwriteConfirmModal';
+import type { WithCredentials } from '../hooks/useCredentialPrompt';
 import { useVirtualRows } from '../hooks/useVirtualRows';
 import { parentPosixPath, resolvePathInput } from '../utils/posixPath';
+import { describeSkipped } from '../utils/transferNotice';
+
+type TransferDirection = 'upload' | 'download';
+
+interface TransferItem {
+  path: string;
+  name: string;
+}
 
 interface SFTPExplorerProps {
   hosts: SSHHost[];
@@ -38,7 +45,7 @@ interface SFTPExplorerProps {
   /** Remote directory to open for the host with `hostId` (new `nonce` = new request). */
   requestedPath?: { hostId: string; path: string; nonce: number } | null;
   onSelectHost: (host: SSHHost) => void;
-  onSaveHost?: (host: SSHHost) => void;
+  withCredentials: WithCredentials;
   onOpenTerminal?: (host: SSHHost) => void;
   onOpenSCP?: (host: SSHHost) => void;
 }
@@ -49,19 +56,10 @@ export const SFTPExplorer: React.FC<SFTPExplorerProps> = ({
   requestedPath,
   isActive,
   onSelectHost,
-  onSaveHost,
+  withCredentials,
   onOpenTerminal,
   onOpenSCP,
 }) => {
-  // Interactive Auth / Password Prompt state
-  const [authPrompt, setAuthPrompt] = useState<{
-    host: SSHHost;
-    error?: string;
-    onSuccess: (password: string, save: boolean) => void;
-  } | null>(null);
-  const [authPasswordInput, setAuthPasswordInput] = useState('');
-  const [savePasswordCheck, setSavePasswordCheck] = useState(true);
-  const [showPassword, setShowPassword] = useState(false);
   // Local state
   const [localPath, setLocalPath] = useState<string>('~');
   const [localFiles, setLocalFiles] = useState<LocalFileItem[]>([]);
@@ -73,10 +71,11 @@ export const SFTPExplorer: React.FC<SFTPExplorerProps> = ({
   const [selectedRemote, setSelectedRemote] = useState<RemoteFileItem | null>(null);
   const [loadingRemote, setLoadingRemote] = useState<boolean>(false);
   const [protocolMode, setProtocolMode] = useState<'sftp' | 'scp' | null>(null);
-  const [editorModalOpen, setEditorModalOpen] = useState(false);
-  const [editorFile, setEditorFile] = useState<RemoteFileItem | null>(null);
-  const [editorContent, setEditorContent] = useState('');
-  const [editorSaving, setEditorSaving] = useState(false);
+  // The editor keeps the host it read from: the selection can change while a file is open.
+  const [editor, setEditor] = useState<
+    ({ requestId: number; host: SSHHost; file: RemoteFileItem } & RemoteTextFile) | null
+  >(null);
+  const editorRequestIdRef = useRef(0);
 
   const [remoteError, setRemoteError] = useState<string | null>(null);
   const [copiedCommand, setCopiedCommand] = useState(false);
@@ -105,9 +104,19 @@ export const SFTPExplorer: React.FC<SFTPExplorerProps> = ({
   const [transferSpeed, setTransferSpeed] = useState<number | null>(null);
   const [activeTransferId, setActiveTransferId] = useState<string | null>(null);
   const activeTransferIdRef = useRef<string | null>(null);
+  // Set while the target is checked and the user is asked, so a second click does not ask twice
+  const isPreparingTransferRef = useRef(false);
+  const [overwritePrompt, setOverwritePrompt] = useState<{
+    targetDirectory: string;
+    existingNames: string[];
+    newCount: number;
+    onChoose: (choice: OverwriteChoice) => void;
+  } | null>(null);
 
   // Race condition protection for host switching and directory loads
   const fetchRequestIdRef = useRef<number>(0);
+  // Selected host completed by secrets the user entered; its listing is already loaded
+  const authenticatedHostRef = useRef<SSHHost | null>(null);
   // Selected host whose initial listing was deferred until the tab becomes active
   const pendingInitialLoadRef = useRef<boolean>(false);
 
@@ -122,32 +131,30 @@ export const SFTPExplorer: React.FC<SFTPExplorerProps> = ({
 
   const handleOpenRemoteFile = async (file: RemoteFileItem) => {
     if (!selectedHost || !window.electronAPI?.readFileSFTP) return;
+    const host = selectedHost;
+    const requestId = ++editorRequestIdRef.current;
     try {
       setBannerMessage({ type: 'info', text: `Lade ${file.name}...` });
-      const content = await window.electronAPI.readFileSFTP(selectedHost, file.path);
-      setEditorFile(file);
-      setEditorContent(content);
-      setEditorModalOpen(true);
+      const text = await window.electronAPI.readFileSFTP(host, file.path);
+      // A slower, older request must not replace a file that is already being edited.
+      if (requestId !== editorRequestIdRef.current) return;
+      setEditor({ requestId, host, file, ...text });
       setBannerMessage(null);
     } catch (err: unknown) {
+      if (requestId !== editorRequestIdRef.current) return;
       const msg = err instanceof Error ? err.message : String(err);
       setBannerMessage({ type: 'error', text: `Datei konnte nicht geladen werden: ${msg}` });
     }
   };
 
   const handleSaveRemoteFile = async (newContent: string) => {
-    if (!selectedHost || !editorFile || !window.electronAPI?.writeFileSFTP) return;
-    setEditorSaving(true);
-    try {
-      await window.electronAPI.writeFileSFTP(selectedHost, editorFile.path, newContent);
-      setEditorContent(newContent);
-      setBannerMessage({ type: 'success', text: `${editorFile.name} erfolgreich gespeichert.` });
-      setTimeout(() => setBannerMessage(null), 3000);
-      loadRemoteFiles(selectedHost, remotePath);
-    } finally {
-      setEditorSaving(false);
-    }
+    if (!editor || !window.electronAPI?.writeFileSFTP) throw new Error('Editor nicht verfügbar.');
+    await window.electronAPI.writeFileSFTP(editor.host, editor.file.path, newContent);
+    setBannerMessage({ type: 'success', text: `${editor.file.name} erfolgreich gespeichert.` });
+    setTimeout(() => setBannerMessage(null), 3000);
+    if (hostRef.current?.id === editor.host.id) loadRemoteFiles(hostRef.current, remotePathRef.current);
   };
+
   const joinRemotePath = (basePath: string, name: string): string => {
     const cleanName = name.replace(/^\/+/, '');
     if (!basePath || basePath === '.') {
@@ -189,6 +196,9 @@ export const SFTPExplorer: React.FC<SFTPExplorerProps> = ({
 
   // When selected host changes, reset state immediately; fetch only while the tab is visible
   useEffect(() => {
+    const isAlreadyLoaded = selectedHost !== null && selectedHost === authenticatedHostRef.current;
+    authenticatedHostRef.current = null;
+    if (isAlreadyLoaded) return;
     fetchRequestIdRef.current += 1;
     setRemoteFiles([]);
     setRemotePath('.');
@@ -243,83 +253,60 @@ export const SFTPExplorer: React.FC<SFTPExplorerProps> = ({
     }
   };
   const loadRemoteFiles = async (host: SSHHost, dir: string) => {
-    if (!window.electronAPI) return;
+    const api = window.electronAPI;
+    if (!api) return;
     const requestId = ++fetchRequestIdRef.current;
-
-    // If password auth and no password stored, prompt directly
-    if (host.authType === 'password' && !host.password) {
-      if (requestId !== fetchRequestIdRef.current) return;
-      setAuthPasswordInput('');
-      setSavePasswordCheck(true);
-      setShowPassword(false);
-      setAuthPrompt({
-        host,
-        onSuccess: async (password, save) => {
-          const updatedHost: SSHHost = { ...host, password };
-          if (save && onSaveHost) {
-            onSaveHost(updatedHost);
-          }
-          onSelectHost(updatedHost);
-          loadRemoteFiles(updatedHost, dir);
-        },
-      });
-      return;
-    }
+    const isCurrent = () => requestId === fetchRequestIdRef.current;
 
     setLoadingRemote(true);
     setRemoteError(null);
     let target = dir;
     try {
-      // Absolute path instead of `.` / `..`, so navigation is not confined to the start directory
-      target = await window.electronAPI.resolveSFTPPath(host, dir);
-      if (requestId !== fetchRequestIdRef.current) return;
-      const items = await window.electronAPI.listSFTP(host, target);
-      if (requestId !== fetchRequestIdRef.current) return;
-      setRemoteFiles(items);
+      const listing = await withCredentials(host, async (current) => {
+        try {
+          if (!isCurrent()) return null;
+          // Absolute path instead of `.` / `..`, so navigation is not confined to the start directory
+          target = await api.resolveSFTPPath(current, dir);
+          if (!isCurrent()) return null;
+          return { host: current, items: await api.listSFTP(current, target) };
+        } catch (err: unknown) {
+          // Nobody waits for this login any more, so it must not ask for a password.
+          if (!isCurrent()) return null;
+          throw err;
+        }
+      });
+      if (!isCurrent()) return;
+      if (!listing) {
+        setRemoteError('Anmeldung abgebrochen.');
+        setRemoteFiles([]);
+        return;
+      }
+      if (listing.host !== host) {
+        authenticatedHostRef.current = listing.host;
+        onSelectHost(listing.host);
+      }
+      setRemoteFiles(listing.items);
       setRemotePath(target);
       setSelectedRemote(null);
       setRemoteError(null);
 
       try {
-        const mode = await window.electronAPI.getSFTPProtocolMode(host);
-        if (requestId === fetchRequestIdRef.current) {
+        const mode = await api.getSFTPProtocolMode(listing.host);
+        if (isCurrent()) {
           setProtocolMode(mode);
         }
       } catch {
-        if (requestId === fetchRequestIdRef.current) {
+        if (isCurrent()) {
           setProtocolMode('sftp');
         }
       }
     } catch (err: unknown) {
-      if (requestId !== fetchRequestIdRef.current) return;
+      if (!isCurrent()) return;
       const msg = err instanceof Error ? err.message : String(err);
-      if (
-        msg.includes('Authentifizierung fehlgeschlagen') ||
-        msg.includes('All configured authentication methods failed') ||
-        msg.includes('authentication')
-      ) {
-        setAuthPasswordInput('');
-        setSavePasswordCheck(true);
-        setShowPassword(false);
-        setAuthPrompt({
-          host,
-          error:
-            'Authentifizierung fehlgeschlagen: Bitte Passwort oder SSH-Key-Passphrase eingeben.',
-          onSuccess: async (password, save) => {
-            const updatedHost: SSHHost = { ...host, password, passphrase: password };
-            if (save && onSaveHost) {
-              onSaveHost(updatedHost);
-            }
-            onSelectHost(updatedHost);
-            loadRemoteFiles(updatedHost, dir);
-          },
-        });
-      } else {
-        setRemoteError(target.startsWith('/') ? `${target}: ${msg}` : msg);
-        setRemoteFiles([]);
-      }
+      setRemoteError(target.startsWith('/') ? `${target}: ${msg}` : msg);
+      setRemoteFiles([]);
     } finally {
-      if (requestId === fetchRequestIdRef.current) {
+      if (isCurrent()) {
         setLoadingRemote(false);
       }
     }
@@ -334,30 +321,40 @@ export const SFTPExplorer: React.FC<SFTPExplorerProps> = ({
     loadRemoteFiles(selectedHost, parentPosixPath(remotePath));
   };
 
-  const uploadSingleItem = async (localItemPath: string, itemName: string): Promise<boolean> => {
-    if (!selectedHost || !window.electronAPI) return false;
-    const destRemote = joinRemotePath(remotePathRef.current, itemName);
-    const transferId = `upload_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+  /** Transfers one item; null means it failed or was cancelled, otherwise the entries left out. */
+  const transferSingleItem = async (
+    direction: TransferDirection,
+    host: SSHHost,
+    item: TransferItem,
+    targetPath: string
+  ): Promise<string[] | null> => {
+    if (!window.electronAPI) return null;
+    const isUpload = direction === 'upload';
+    const verb = isUpload ? 'Upload' : 'Download';
+    const transferId = `${direction}_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
 
     activeTransferIdRef.current = transferId;
     setActiveTransferId(transferId);
-    setTransferStatus(`Lade hoch: ${itemName}...`);
-    setTransferCurrentFile(itemName);
+    setTransferStatus(isUpload ? `Lade hoch: ${item.name}...` : `Lade herunter: ${item.name}...`);
+    setTransferCurrentFile(item.name);
     setTransferSpeed(null);
     setTransferProgress(0);
     setBannerMessage(null);
 
     try {
-      await window.electronAPI.uploadSFTP(selectedHost, localItemPath, destRemote, transferId);
-      return true;
+      if (isUpload) {
+        await window.electronAPI.uploadSFTP(host, item.path, targetPath, transferId);
+        return [];
+      }
+      return await window.electronAPI.downloadSFTP(host, item.path, targetPath, transferId);
     } catch (err: unknown) {
       const msg = err instanceof Error ? err.message : String(err);
       if (msg.toLowerCase().includes('abgebrochen') || msg.toLowerCase().includes('cancel')) {
-        setBannerMessage({ type: 'info', text: `Upload von "${itemName}" wurde abgebrochen.` });
+        setBannerMessage({ type: 'info', text: `${verb} von "${item.name}" wurde abgebrochen.` });
       } else {
-        setBannerMessage({ type: 'error', text: `Upload fehlgeschlagen (${itemName}): ${msg}` });
+        setBannerMessage({ type: 'error', text: `${verb} fehlgeschlagen (${item.name}): ${msg}` });
       }
-      return false;
+      return null;
     } finally {
       if (activeTransferIdRef.current === transferId) {
         activeTransferIdRef.current = null;
@@ -368,68 +365,87 @@ export const SFTPExplorer: React.FC<SFTPExplorerProps> = ({
     }
   };
 
-  const downloadSingleItem = async (remoteItemPath: string, itemName: string): Promise<boolean> => {
-    if (!selectedHost || !window.electronAPI) return false;
-    const currentLocal = localPathRef.current;
-    const destLocal =
-      currentLocal === '/'
-        ? `/${itemName}`
-        : `${currentLocal.replace(/\/+$/, '')}/${itemName}`;
-    const transferId = `download_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+  /** Asks about items that already exist at the target and returns those to transfer. */
+  const confirmOverwrite = async (
+    items: TransferItem[],
+    targetDirectory: string,
+    exists: (item: TransferItem) => Promise<boolean>
+  ): Promise<TransferItem[]> => {
+    const existing = new Set<TransferItem>();
+    // In small groups: each check may need a channel of its own, and servers limit those.
+    for (let start = 0; start < items.length; start += 8) {
+      await Promise.all(
+        items.slice(start, start + 8).map(async (item) => {
+          if (await exists(item)) existing.add(item);
+        })
+      );
+    }
+    if (existing.size === 0) return items;
+    const newItems = items.filter((item) => !existing.has(item));
+    const choice = await new Promise<OverwriteChoice>((onChoose) =>
+      setOverwritePrompt({
+        targetDirectory,
+        existingNames: items.filter((item) => existing.has(item)).map((item) => item.name),
+        newCount: newItems.length,
+        onChoose,
+      })
+    );
+    setOverwritePrompt(null);
+    if (choice === 'cancel') return [];
+    return choice === 'skip' ? newItems : items;
+  };
 
-    activeTransferIdRef.current = transferId;
-    setActiveTransferId(transferId);
-    setTransferStatus(`Lade herunter: ${itemName}...`);
-    setTransferCurrentFile(itemName);
-    setTransferSpeed(null);
-    setTransferProgress(0);
-    setBannerMessage(null);
+  /** Transfers items into the directory shown in the other pane. */
+  const transferItems = async (direction: TransferDirection, items: TransferItem[]) => {
+    const api = window.electronAPI;
+    const host = selectedHost;
+    if (!host || !api || items.length === 0 || isPreparingTransferRef.current) return;
+    const isUpload = direction === 'upload';
+    const targetDirectory = isUpload ? remotePathRef.current : localPathRef.current;
+    const targetOf = (item: TransferItem) =>
+      isUpload ? joinRemotePath(targetDirectory, item.name) : `${targetDirectory.replace(/\/+$/, '')}/${item.name}`;
 
+    let pending: TransferItem[];
+    isPreparingTransferRef.current = true;
     try {
-      await window.electronAPI.downloadSFTP(selectedHost, remoteItemPath, destLocal, transferId);
-      return true;
+      pending = await confirmOverwrite(items, targetDirectory, (item) =>
+        isUpload ? api.existsSFTP(host, targetOf(item)) : api.existsLocal(targetOf(item))
+      );
     } catch (err: unknown) {
       const msg = err instanceof Error ? err.message : String(err);
-      if (msg.toLowerCase().includes('abgebrochen') || msg.toLowerCase().includes('cancel')) {
-        setBannerMessage({ type: 'info', text: `Download von "${itemName}" wurde abgebrochen.` });
-      } else {
-        setBannerMessage({ type: 'error', text: `Download fehlgeschlagen (${itemName}): ${msg}` });
-      }
-      return false;
+      setBannerMessage({ type: 'error', text: `Das Ziel konnte nicht geprüft werden: ${msg}` });
+      return;
     } finally {
-      if (activeTransferIdRef.current === transferId) {
-        activeTransferIdRef.current = null;
-        setActiveTransferId(null);
-        setTransferCurrentFile(null);
-        setTransferSpeed(null);
-      }
+      isPreparingTransferRef.current = false;
     }
-  };
+    if (pending.length === 0) return;
 
-  // Upload Local -> Remote
-  const handleUpload = async () => {
-    if (!selectedHost || !selectedLocal) return;
-    const ok = await uploadSingleItem(selectedLocal.path, selectedLocal.name);
-    if (ok) {
-      setTransferStatus('Upload erfolgreich!');
-      setTimeout(() => setTransferStatus(null), 2500);
-      loadRemoteFiles(selectedHost, remotePathRef.current);
-    } else {
-      setTransferStatus(null);
+    let completed = 0;
+    const skipped: string[] = [];
+    for (const item of pending) {
+      const leftOut = await transferSingleItem(direction, host, item, targetOf(item));
+      if (!leftOut) break;
+      completed += 1;
+      skipped.push(...leftOut);
     }
-  };
+    if (completed > 0) {
+      if (!isUpload) loadLocalFiles(localPathRef.current);
+      else if (hostRef.current?.id === host.id) loadRemoteFiles(hostRef.current, remotePathRef.current);
+    }
+    if (completed < pending.length) {
+      setTransferStatus(null);
+      return;
+    }
 
-  // Download Remote -> Local
-  const handleDownload = async () => {
-    if (!selectedHost || !selectedRemote) return;
-    const ok = await downloadSingleItem(selectedRemote.path, selectedRemote.name);
-    if (ok) {
-      setTransferStatus('Download erfolgreich!');
-      setTimeout(() => setTransferStatus(null), 2500);
-      loadLocalFiles(localPathRef.current);
+    if (skipped.length > 0) {
+      setBannerMessage({ type: 'error', text: describeSkipped(skipped) });
+      setTransferStatus('Download unvollständig');
+    } else if (completed === 1) {
+      setTransferStatus(isUpload ? 'Upload erfolgreich!' : 'Download erfolgreich!');
     } else {
-      setTransferStatus(null);
+      setTransferStatus(`${completed} Elemente erfolgreich ${isUpload ? 'hochgeladen' : 'heruntergeladen'}!`);
     }
+    setTimeout(() => setTransferStatus(null), 2500);
   };
 
   const handleCancelTransfer = async () => {
@@ -449,101 +465,51 @@ export const SFTPExplorer: React.FC<SFTPExplorerProps> = ({
     }
   };
 
+  /** Item dragged from the other pane; null when the drop carries something else. */
+  const readDraggedItem = (e: React.DragEvent, type: string): TransferItem | null => {
+    const raw = e.dataTransfer.getData(type);
+    if (!raw) return null;
+    try {
+      const { path, name } = JSON.parse(raw) as Partial<TransferItem>;
+      if (typeof path === 'string' && typeof name === 'string' && path && name) return { path, name };
+    } catch {
+      // Reported below.
+    }
+    setBannerMessage({ type: 'error', text: 'Ungültige Drag-and-Drop-Daten.' });
+    return null;
+  };
+
   // Drop onto Remote pane (from Local pane or macOS Finder)
-  const handleDropOnRemote = async (e: React.DragEvent<HTMLDivElement>) => {
+  const handleDropOnRemote = (e: React.DragEvent<HTMLDivElement>) => {
     e.preventDefault();
     e.stopPropagation();
     setIsDraggingOverRemote(false);
     if (!selectedHost) return;
 
-    const localPayloadRaw = e.dataTransfer.getData('application/x-wayterm-local');
-    if (localPayloadRaw) {
-      try {
-        const parsed: unknown = JSON.parse(localPayloadRaw);
-        if (
-          parsed &&
-          typeof parsed === 'object' &&
-          'path' in parsed &&
-          typeof parsed.path === 'string' &&
-          'name' in parsed &&
-          typeof parsed.name === 'string' &&
-          parsed.path &&
-          parsed.name
-        ) {
-          const ok = await uploadSingleItem(parsed.path, parsed.name);
-          if (ok) {
-            setTransferStatus('Upload erfolgreich!');
-            setTimeout(() => setTransferStatus(null), 2500);
-            loadRemoteFiles(selectedHost, remotePathRef.current);
-          } else {
-            setTransferStatus(null);
-          }
-        }
-      } catch {
-        setBannerMessage({ type: 'error', text: 'Ungültige Drag-and-Drop-Daten.' });
-      }
+    const dragged = readDraggedItem(e, 'application/x-wayterm-local');
+    if (dragged) {
+      void transferItems('upload', [dragged]);
       return;
     }
-
-    if (e.dataTransfer.files && e.dataTransfer.files.length > 0) {
-      const files = Array.from(e.dataTransfer.files);
-      let completedCount = 0;
-      for (const file of files) {
-        const filePath = 'path' in file && typeof file.path === 'string' ? file.path : '';
-        if (!filePath) continue;
-        const itemName = file.name || filePath.split(/[\\/]/).pop() || 'file';
-        const ok = await uploadSingleItem(filePath, itemName);
-        if (!ok) break;
-        completedCount += 1;
-      }
-      if (completedCount > 0) {
-        setTransferStatus(
-          completedCount === 1
-            ? 'Upload erfolgreich!'
-            : `${completedCount} Elemente erfolgreich hochgeladen!`
-        );
-        setTimeout(() => setTransferStatus(null), 2500);
-        loadRemoteFiles(selectedHost, remotePathRef.current);
-      } else {
-        setTransferStatus(null);
-      }
+    const files = Array.from(e.dataTransfer.files, (file) => ({
+      path: window.electronAPI?.getPathForFile(file) ?? '',
+      name: file.name,
+    }));
+    const onDisk = files.filter((file) => file.path !== '');
+    if (files.length > 0 && onDisk.length === 0) {
+      setBannerMessage({ type: 'error', text: 'Hochladen lassen sich nur Dateien und Ordner aus dem Finder.' });
     }
+    void transferItems('upload', onDisk);
   };
 
   // Drop onto Local pane (from Remote pane)
-  const handleDropOnLocal = async (e: React.DragEvent<HTMLDivElement>) => {
+  const handleDropOnLocal = (e: React.DragEvent<HTMLDivElement>) => {
     e.preventDefault();
     e.stopPropagation();
     setIsDraggingOverLocal(false);
     if (!selectedHost) return;
-
-    const remotePayloadRaw = e.dataTransfer.getData('application/x-wayterm-remote');
-    if (!remotePayloadRaw) return;
-
-    try {
-      const parsed: unknown = JSON.parse(remotePayloadRaw);
-      if (
-        parsed &&
-        typeof parsed === 'object' &&
-        'path' in parsed &&
-        typeof parsed.path === 'string' &&
-        'name' in parsed &&
-        typeof parsed.name === 'string' &&
-        parsed.path &&
-        parsed.name
-      ) {
-        const ok = await downloadSingleItem(parsed.path, parsed.name);
-        if (ok) {
-          setTransferStatus('Download erfolgreich!');
-          setTimeout(() => setTransferStatus(null), 2500);
-          loadLocalFiles(localPathRef.current);
-        } else {
-          setTransferStatus(null);
-        }
-      }
-    } catch {
-      setBannerMessage({ type: 'error', text: 'Ungültige Drag-and-Drop-Daten.' });
-    }
+    const dragged = readDraggedItem(e, 'application/x-wayterm-remote');
+    if (dragged) void transferItems('download', [dragged]);
   };
 
   // Confirm and execute remote deletion
@@ -853,7 +819,7 @@ export const SFTPExplorer: React.FC<SFTPExplorerProps> = ({
                 : 'Keine Datei oder Ordner ausgewählt'}
             </span>
             <button
-              onClick={handleUpload}
+              onClick={() => selectedLocal && void transferItems('upload', [selectedLocal])}
               disabled={!selectedLocal || !selectedHost || Boolean(activeTransferId)}
               className="flex items-center gap-1.5 px-3 py-1 bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-medium rounded-lg transition-colors disabled:opacity-40"
             >
@@ -1205,7 +1171,7 @@ export const SFTPExplorer: React.FC<SFTPExplorerProps> = ({
           {/* Remote Action Bar */}
           <div className="p-2.5 border-t border-zinc-800 bg-zinc-900 flex items-center justify-between">
             <button
-              onClick={handleDownload}
+              onClick={() => selectedRemote && void transferItems('download', [selectedRemote])}
               disabled={!selectedRemote || !selectedHost || Boolean(activeTransferId)}
               className="flex items-center gap-1.5 px-3 py-1 bg-blue-600 hover:bg-blue-500 text-white text-xs font-medium rounded-lg transition-colors disabled:opacity-40"
             >
@@ -1259,6 +1225,8 @@ export const SFTPExplorer: React.FC<SFTPExplorerProps> = ({
         </div>
       </div>
 
+      {overwritePrompt && <OverwriteConfirmModal {...overwritePrompt} />}
+
       {/* Delete Confirmation Modal */}
       {deleteConfirmItem && (
         <div className="fixed inset-0 bg-black/60 backdrop-blur-sm flex items-center justify-center z-50 p-4">
@@ -1311,116 +1279,20 @@ export const SFTPExplorer: React.FC<SFTPExplorerProps> = ({
           </div>
         </div>
       )}
-      {/* SFTP Interactive Auth Modal */}
-      {authPrompt && (
-        <div className="fixed inset-0 bg-black/60 backdrop-blur-sm flex items-center justify-center z-50 p-4">
-          <div className="bg-zinc-900 border border-zinc-700 rounded-2xl w-full max-w-md shadow-2xl overflow-hidden">
-            <div className="px-5 py-4 border-b border-zinc-800 flex items-center justify-between">
-              <div className="flex items-center gap-2">
-                <div className="w-8 h-8 rounded-lg bg-emerald-500/10 border border-emerald-500/20 flex items-center justify-center text-emerald-400">
-                  <Lock className="w-4 h-4" />
-                </div>
-                <div>
-                  <h3 className="font-semibold text-sm text-zinc-100">
-                    SFTP-Authentifizierung
-                  </h3>
-                  <p className="text-[11px] text-zinc-400 font-mono">
-                    {authPrompt.host.username}@{authPrompt.host.hostname}
-                  </p>
-                </div>
-              </div>
-              <button
-                onClick={() => setAuthPrompt(null)}
-                className="p-1 hover:bg-zinc-800 rounded-md text-zinc-400 hover:text-zinc-200"
-              >
-                <X className="w-4 h-4" />
-              </button>
-            </div>
-
-            <form
-              onSubmit={(e) => {
-                e.preventDefault();
-                const pass = authPasswordInput;
-                const save = savePasswordCheck;
-                const cb = authPrompt.onSuccess;
-                setAuthPrompt(null);
-                cb(pass, save);
-              }}
-              className="p-5 space-y-4"
-            >
-              {authPrompt.error && (
-                <div className="bg-red-500/10 border border-red-500/20 rounded-xl p-3 flex items-start gap-2.5 text-xs text-red-400">
-                  <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
-                  <span>{authPrompt.error}</span>
-                </div>
-              )}
-
-              <div>
-                <label className="block text-xs font-medium text-zinc-300 mb-1.5">
-                  {authPrompt.host.authType === 'key'
-                    ? 'Passphrase für SSH-Schlüssel oder Server-Passwort'
-                    : 'SSH-Passwort eingeben'}
-                </label>
-                <div className="relative">
-                  <input
-                    type={showPassword ? 'text' : 'password'}
-                    autoFocus
-                    required
-                    value={authPasswordInput}
-                    onChange={(e) => setAuthPasswordInput(e.target.value)}
-                    placeholder="Passwort eingeben..."
-                    className="w-full bg-zinc-950 border border-zinc-700 rounded-lg pl-3 pr-10 py-2 text-xs text-zinc-100 focus:outline-none focus:border-emerald-500 font-mono"
-                  />
-                  <button
-                    type="button"
-                    onClick={() => setShowPassword((prev) => !prev)}
-                    className="absolute right-2.5 top-1/2 -translate-y-1/2 text-zinc-400 hover:text-zinc-200"
-                  >
-                    {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
-                  </button>
-                </div>
-              </div>
-
-              <label className="flex items-center gap-2 text-xs text-zinc-300 cursor-pointer select-none">
-                <input
-                  type="checkbox"
-                  checked={savePasswordCheck}
-                  onChange={(e) => setSavePasswordCheck(e.target.checked)}
-                  className="rounded bg-zinc-950 border-zinc-700 text-emerald-600 focus:ring-0"
-                />
-                <span>Passwort für diesen Host speichern</span>
-              </label>
-
-              <div className="flex items-center justify-end gap-2 pt-2 border-t border-zinc-800">
-                <button
-                  type="button"
-                  onClick={() => setAuthPrompt(null)}
-                  className="px-3 py-1.5 text-xs text-zinc-400 hover:text-zinc-200 hover:bg-zinc-800 rounded-lg transition-colors"
-                >
-                  Abbrechen
-                </button>
-                <button
-                  type="submit"
-                  className="px-4 py-1.5 bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-medium rounded-lg transition-colors shadow-sm"
-                >
-                  Verbinden
-                </button>
-              </div>
-            </form>
-          </div>
-        </div>
-      )}
-
       {/* Remote File Quick Editor Modal */}
-      {editorFile && (
+      {editor && (
         <SFTPFileEditorModal
-          isOpen={editorModalOpen}
-          onClose={() => setEditorModalOpen(false)}
-          fileName={editorFile.name}
-          filePath={editorFile.path}
-          initialContent={editorContent}
+          key={editor.requestId}
+          onClose={() => setEditor(null)}
+          fileName={editor.file.name}
+          filePath={editor.file.path}
+          initialContent={editor.content}
           onSave={handleSaveRemoteFile}
-          isSaving={editorSaving}
+          readOnlyReason={
+            editor.isUtf8
+              ? undefined
+              : 'Nur Ansicht: Die Datei ist nicht UTF-8-kodiert und würde beim Speichern beschädigt.'
+          }
         />
       )}
     </div>

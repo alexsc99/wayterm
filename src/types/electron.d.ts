@@ -1,7 +1,9 @@
 import {
   SSHHost,
+  SSHConfigHost,
   SSHKeyFile,
   RemoteFileItem,
+  RemoteTextFile,
   LocalFileItem,
   TransferProgressEvent,
   SCPTransferOptions,
@@ -19,7 +21,7 @@ declare global {
       migrateHosts: (hosts: SSHHost[]) => Promise<SSHHost[]>;
       saveHost: (host: SSHHost) => Promise<SSHHost[]>;
       deleteHost: (id: string) => Promise<SSHHost[]>;
-      getSSHConfigHosts: () => Promise<Partial<SSHHost>[]>;
+      getSSHConfigHosts: () => Promise<SSHConfigHost[]>;
 
       // Keys
       listKeys: () => Promise<SSHKeyFile[]>;
@@ -58,7 +60,8 @@ declare global {
       resizeSSH: (sessionId: string, cols: number, rows: number) => void;
       disconnectSSH: (sessionId: string) => Promise<void>;
       onSSHData: (sessionId: string, callback: (data: Uint8Array) => void) => () => void;
-      onSSHClosed: (callback: ({ sessionId }: { sessionId: string }) => void) => () => void;
+      /** `exitCode` is set when the shell has ended by itself, not when the connection was lost. */
+      onSSHClosed: (callback: (data: { sessionId: string; exitCode?: number }) => void) => () => void;
       onSSHForwardStatus: (callback: (event: PortForwardStatusEvent) => void) => () => void;
 
       // Serial Terminal
@@ -78,13 +81,15 @@ declare global {
       listSFTP: (host: SSHHost, remotePath: string) => Promise<RemoteFileItem[]>;
       /** Absolute form of a remote directory (`.`, `..`, `~` resolved by the server). */
       resolveSFTPPath: (host: SSHHost, remotePath: string) => Promise<string>;
+      existsSFTP: (host: SSHHost, remotePath: string) => Promise<boolean>;
       uploadSFTP: (host: SSHHost, localPath: string, remotePath: string, transferId: string) => Promise<void>;
-      downloadSFTP: (host: SSHHost, remotePath: string, localPath: string, transferId: string) => Promise<void>;
+      /** Resolves with the entries of a folder that had to be left out. */
+      downloadSFTP: (host: SSHHost, remotePath: string, localPath: string, transferId: string) => Promise<string[]>;
       mkdirSFTP: (host: SSHHost, remotePath: string) => Promise<void>;
       deleteFileSFTP: (host: SSHHost, remotePath: string) => Promise<void>;
       deleteDirSFTP: (host: SSHHost, remotePath: string) => Promise<void>;
       renameSFTP: (host: SSHHost, oldPath: string, newPath: string) => Promise<void>;
-      readFileSFTP: (host: SSHHost, remotePath: string) => Promise<string>;
+      readFileSFTP: (host: SSHHost, remotePath: string) => Promise<RemoteTextFile>;
       writeFileSFTP: (host: SSHHost, remotePath: string, content: string) => Promise<void>;
       getSFTPProtocolMode: (host: SSHHost) => Promise<'sftp' | 'scp'>;
       executeSCP: (options: SCPTransferOptions) => Promise<SCPTransferResult>;
@@ -94,6 +99,9 @@ declare global {
       // Local Files
       getLocalHome: () => Promise<string>;
       listLocalFiles: (dirPath: string) => Promise<LocalFileItem[]>;
+      existsLocal: (filePath: string) => Promise<boolean>;
+      /** Path of a file dropped from the Finder; empty for files that do not exist on disk. */
+      getPathForFile: (file: File) => string;
 
       // System
       getSystemInfo: () => Promise<{ platform: string; arch: string }>;

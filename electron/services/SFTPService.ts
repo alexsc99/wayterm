@@ -2,6 +2,7 @@ import { BrowserWindow } from 'electron';
 import {
   SSHHost,
   RemoteFileItem,
+  RemoteTextFile,
   SCPTransferOptions,
   SCPTransferResult,
 } from '../../src/types';
@@ -42,6 +43,10 @@ export class SFTPService {
     return this.pool.withConnection(host, (entry) => remoteFileOps.resolveDirectoryPath(entry, remotePath));
   }
 
+  public async pathExists(host: SSHHost, remotePath: string): Promise<boolean> {
+    return this.pool.withConnection(host, (entry) => remoteFileOps.pathExists(entry, remotePath));
+  }
+
   public async createDirectory(host: SSHHost, remotePath: string): Promise<void> {
     return this.pool.withConnection(host, (entry) => remoteFileOps.createDirectory(entry, remotePath));
   }
@@ -50,7 +55,7 @@ export class SFTPService {
     return this.pool.withConnection(host, (entry) => remoteFileOps.deleteFile(entry, remotePath));
   }
 
-  public async readRemoteFile(host: SSHHost, remotePath: string): Promise<string> {
+  public async readRemoteFile(host: SSHHost, remotePath: string): Promise<RemoteTextFile> {
     return this.pool.withConnection(host, (entry) => remoteFileOps.readRemoteFile(entry, remotePath));
   }
 
@@ -112,20 +117,21 @@ export class SFTPService {
     }
   }
 
+  /** Resolves with the entries of a folder that had to be left out. */
   public async downloadFile(
     host: SSHHost,
     remotePath: string,
     localPath: string,
     transferId: string,
     window: BrowserWindow
-  ): Promise<void> {
+  ): Promise<string[]> {
     const resolvedLocalPath = expandLocalPath(localPath);
     const control = this.transfers.begin(transferId);
 
     try {
-      await this.pool.withConnection(host, async (entry) => {
+      const stats = await this.pool.withConnection(host, (entry) => {
         if (entry.mode === 'scp' || !entry.sftp) {
-          await scpDownload(
+          return scpDownload(
             entry.client,
             remotePath,
             resolvedLocalPath,
@@ -135,10 +141,9 @@ export class SFTPService {
             control,
             window
           );
-          return;
         }
 
-        await this.sftpTransfers.downloadViaSFTP(
+        return this.sftpTransfers.downloadViaSFTP(
           entry,
           remotePath,
           resolvedLocalPath,
@@ -148,6 +153,7 @@ export class SFTPService {
           window
         );
       }, control);
+      return stats.skipped ?? [];
     } finally {
       this.transfers.end(transferId);
     }
@@ -206,6 +212,7 @@ export class SFTPService {
               protocol: 'scp',
               filesTransferred: stats.filesTransferred,
               bytesTransferred: stats.bytesTransferred,
+              skipped: stats.skipped,
               durationMs: Math.max(1, Date.now() - startTime),
             };
           } catch (scpErr: unknown) {
@@ -246,6 +253,7 @@ export class SFTPService {
               protocol: 'sftp',
               filesTransferred: stats.filesTransferred,
               bytesTransferred: stats.bytesTransferred,
+              skipped: stats.skipped,
               durationMs: Math.max(1, Date.now() - startTime),
             };
           } catch (sftpErr: unknown) {
@@ -285,6 +293,7 @@ export class SFTPService {
           protocol: 'scp',
           filesTransferred: fallbackStats.filesTransferred,
           bytesTransferred: fallbackStats.bytesTransferred,
+          skipped: fallbackStats.skipped,
           durationMs: Math.max(1, Date.now() - startTime),
         };
       }, control);

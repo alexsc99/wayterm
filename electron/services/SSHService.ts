@@ -20,6 +20,8 @@ interface ActiveSession {
   flush: () => void;
   closed: boolean;
   flow: FlowController;
+  /** Exit status once the shell has ended by itself, undefined after a lost connection. */
+  exitCode: () => number | undefined;
 }
 
 const MAX_BUFFER_BYTES = 16384; // 16KB max micro-batch buffer
@@ -75,7 +77,7 @@ export class SSHService {
     session.link.close();
 
     if (emitClosed && !session.window.isDestroyed() && !session.window.webContents.isDestroyed()) {
-      session.window.webContents.send('ssh:closed', { sessionId });
+      session.window.webContents.send('ssh:closed', { sessionId, exitCode: session.exitCode() });
     }
   }
   public async connect(
@@ -121,9 +123,17 @@ export class SSHService {
       client.once('close', onEarlyClose);
       if (controller.signal.aborted) onAbort();
       const pty = { term: 'xterm-256color', cols: dims.cols, rows: dims.rows };
+      let exitCode: number | undefined;
       const onChannel = (err: Error | undefined, channel: ClientChannel): void => {
-        if (err) rejectShell(err);
-        else resolveShell(channel);
+        if (err) {
+          rejectShell(err);
+          return;
+        }
+        // Attached right away: a shell that ends at once may already have sent its status.
+        channel.once('exit', (code: number | null) => {
+          exitCode = code ?? undefined;
+        });
+        resolveShell(channel);
       };
       // Shell integration needs control over the startup files, which only an exec channel offers.
       if (host.shellIntegration) {
@@ -155,6 +165,7 @@ export class SSHService {
         flushTimer: null,
         closed: false,
         flow: new FlowController(() => stream.pause(), () => stream.resume()),
+        exitCode: () => exitCode,
         flush: () => {
           if (active.flushTimer) {
             clearTimeout(active.flushTimer);
@@ -260,6 +271,10 @@ export class SSHService {
     this.pending.get(sessionId)?.();
     this.pendingDimensions.delete(sessionId);
     this.cleanupSession(sessionId, true);
+  }
+
+  public get sessionCount(): number {
+    return this.sessions.size;
   }
 
   public disconnectAll(): void {

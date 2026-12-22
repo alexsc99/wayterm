@@ -2,10 +2,15 @@ import fs from 'fs';
 import path from 'path';
 import os from 'os';
 import { LocalFileItem } from '../../src/types';
+import { expandLocalPath } from './sftp/localTree';
 
 export class LocalFileService {
   public static getHomePath(): string {
     return os.homedir();
+  }
+
+  public static exists(filePath: string): boolean {
+    return fs.existsSync(expandLocalPath(filePath));
   }
 
   public static async listDirectory(dirPath: string): Promise<LocalFileItem[]> {

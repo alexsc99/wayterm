@@ -136,9 +136,9 @@ export const SessionPane: React.FC<SessionPaneProps> = ({
         if (!files || files.length === 0) return;
         e.preventDefault();
         const paths = Array.from(files)
-          .map((f) => (f as File & { path?: string }).path)
-          .filter((p): p is string => Boolean(p))
-          .map((p) => quoteShellPath(p));
+          .map((file) => window.electronAPI?.getPathForFile(file) ?? '')
+          .filter((path) => path !== '')
+          .map((path) => quoteShellPath(path));
         if (paths.length > 0) {
           onDropPaths(paths);
         }

@@ -13,18 +13,19 @@ import { CommandPalette } from './components/CommandPalette';
 import { AppearanceModal } from './components/AppearanceModal';
 import { ToastContainer, ToastItem } from './components/Toast';
 import { ErrorBoundary } from './components/ErrorBoundary';
-import { Lock, AlertCircle, X, Server, Search, Activity, Wifi, Terminal, Cable, Laptop, PanelLeft, Palette } from 'lucide-react';
+import { Search, Activity, Wifi, Terminal, Cable, Laptop, PanelLeft, Palette } from 'lucide-react';
 import { loadTerminalSettings } from './utils/terminalSettings';
 import { getAppTheme } from './utils/appThemes';
+import { findMissingPassword, isAuthError } from './utils/credentials';
+import { describeImport, selectNewHosts } from './utils/sshConfigImport';
 import { useAppearance } from './hooks/useAppearance';
+import { useCredentialPrompt } from './hooks/useCredentialPrompt';
 
 const OPEN_SESSIONS_STORAGE_KEY = 'putty_plus_open_sessions';
 const SIDEBAR_COLLAPSED_STORAGE_KEY = 'putty_plus_sidebar_collapsed';
 const AUTO_RECONNECT_DELAYS_S = [2, 4, 8, 16, 30];
 const AUTO_RECONNECT_MAX_ATTEMPTS = 10;
-// Retrying cannot fix these: rejected credentials/passphrase, or an unconfirmed/broken host key.
-const AUTH_ERROR_PATTERN =
-  /Authentifizierung fehlgeschlagen|authentication|Passphrase|passphrase|Encrypted private key|Cannot parse privateKey|decryption failed/i;
+// Retrying cannot fix an unconfirmed or broken host key.
 const HOST_KEY_ERROR_PATTERN = /Host-Schlüssel|Host-Key/;
 
 /** Tab list entry in localStorage: references only (never host objects or secrets). */
@@ -45,9 +46,6 @@ interface PersistedSessionList {
 
 const newSessionId = (prefix: 'local' | 'serial' | 'term') =>
   `${prefix}_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
-
-/** Password hosts without a stored password can only connect after the interactive prompt. */
-const needsInteractiveAuth = (host: SSHHost) => host.authType === 'password' && !host.password;
 
 const persistOpenSessions = (sessions: SSHSession[], activeSessionId: string | null) => {
   try {
@@ -112,6 +110,8 @@ export const App: React.FC = () => {
   const [sessions, setSessions] = useState<SSHSession[]>([]);
   const [activeSessionId, setActiveSessionId] = useState<string | null>(null);
   // Mirrors for listeners/timers registered once; handleCloseTerminal also prunes sessionsRef eagerly.
+  const hostsRef = useRef(hosts);
+  hostsRef.current = hosts;
   const sessionsRef = useRef(sessions);
   sessionsRef.current = sessions;
   const activeSessionIdRef = useRef(activeSessionId);
@@ -160,14 +160,7 @@ export const App: React.FC = () => {
   const dismissToast = (id: string) => {
     setToasts((prev) => prev.filter((t) => t.id !== id));
   };
-  // Interactive Auth / Password Prompt State
-  const [authPrompt, setAuthPrompt] = useState<{
-    host: SSHHost;
-    error?: string;
-    onSuccess: (password: string, save: boolean) => void;
-  } | null>(null);
-  const [authPasswordInput, setAuthPasswordInput] = useState('');
-  const [savePasswordCheck, setSavePasswordCheck] = useState(true);
+  const { withCredentials, credentialPrompt } = useCredentialPrompt(hostsRef, (host) => handleSaveHost(host));
 
   // Load hosts from the secure store, migrating any legacy browser cache first.
   useEffect(() => {
@@ -175,8 +168,8 @@ export const App: React.FC = () => {
       loadData();
 
       // Listen for closed SSH and Local Terminal connections
-      const unsubscribeSSHClosed = window.electronAPI.onSSHClosed?.(({ sessionId }) => {
-        handleSSHClosed(sessionId);
+      const unsubscribeSSHClosed = window.electronAPI.onSSHClosed?.(({ sessionId, exitCode }) => {
+        handleSSHClosed(sessionId, exitCode);
       });
       const unsubscribeLocalClosed = window.electronAPI.onLocalTermClosed?.(({ sessionId }) => {
         setSessions((prev) =>
@@ -287,57 +280,14 @@ export const App: React.FC = () => {
     if (!window.electronAPI) return;
     try {
       if (localStorage.getItem('terminus_hosts') !== null) throw new Error('Die Migration der alten Hostdaten ist noch nicht abgeschlossen.');
-      const configHosts = await window.electronAPI.getSSHConfigHosts();
-      if (!configHosts || configHosts.length === 0) {
+      const entries = await window.electronAPI.getSSHConfigHosts();
+      if (entries.length === 0) {
         alert('Keine Einträge in ~/.ssh/config gefunden.');
         return;
       }
-
-      let imported = 0;
-      let currentHosts = [...hosts];
-
-      // First pass: map every import id to the id it will have once saved (existing or new),
-      // so ProxyJump references resolve regardless of entry order.
-      const savedIdByImportId = new Map<string, string>();
-      const newEntries: { entry: Partial<SSHHost>; targetHost: string; id: string }[] = [];
-      for (const entry of configHosts) {
-        if (!entry.hostname && !entry.label) continue;
-        const targetHost = entry.hostname || entry.label!;
-        const existing =
-          currentHosts.find((h) => h.hostname === targetHost || h.label === entry.label) ??
-          newEntries.find((n) => n.targetHost === targetHost || n.entry.label === entry.label);
-        const id = existing?.id ?? entry.id ?? `host_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
-        if (entry.id) savedIdByImportId.set(entry.id, id);
-        if (!existing) newEntries.push({ entry, targetHost, id });
-      }
-
-      for (const { entry, targetHost, id } of newEntries) {
-        const jumpHostId = entry.jumpHostId ? savedIdByImportId.get(entry.jumpHostId) : undefined;
-        const newHost: SSHHost = {
-          id,
-          label: entry.label || targetHost,
-          hostname: targetHost,
-          port: entry.port || 22,
-          username: entry.username || 'root',
-          authType: entry.keyPath ? 'key' : 'password',
-          keyPath: entry.keyPath,
-          createdAt: Date.now(),
-          ...(jumpHostId && jumpHostId !== id ? { jumpHostId } : {}),
-          ...(entry.agentForwarding ? { agentForwarding: true } : {}),
-          ...(entry.portForwards?.length ? { portForwards: entry.portForwards } : {}),
-        };
-        currentHosts = await window.electronAPI.saveHost(newHost);
-        setHosts(currentHosts);
-        imported++;
-      }
-
-      setHosts(currentHosts);
-
-      alert(
-        imported > 0
-          ? `${imported} neue Hosts aus ~/.ssh/config erfolgreich importiert!`
-          : 'Alle Hosts aus ~/.ssh/config sind bereits vorhanden.'
-      );
+      const newEntries = selectNewHosts(entries, hosts);
+      for (const { host } of newEntries) setHosts(await window.electronAPI.saveHost(host));
+      alert(describeImport(newEntries));
     } catch (err: unknown) {
       const message = err instanceof Error ? err.message : String(err);
       alert(`Fehler beim Einlesen von ~/.ssh/config: ${message}`);
@@ -366,48 +316,16 @@ export const App: React.FC = () => {
     );
   };
 
-  // Opens the password/passphrase prompt; `then` receives the host carrying the entered secret.
-  const requestCredentials = (
-    host: SSHHost,
-    error: string | undefined,
-    then: (updatedHost: SSHHost) => void
-  ) => {
-    const isKeyAuth = host.authType === 'key';
-    setAuthPasswordInput('');
-    setSavePasswordCheck(true);
-    setAuthPrompt({
-      host,
-      error:
-        error === undefined
-          ? undefined
-          : isKeyAuth
-            ? error.includes('Passphrase') || error.includes('passphrase')
-              ? error
-              : 'Passphrase für den privaten SSH-Schlüssel erforderlich oder Authentifizierung fehlgeschlagen.'
-            : 'Authentifizierung fehlgeschlagen. Bitte überprüfe dein Passwort.',
-      onSuccess: async (enteredValue, save) => {
-        const updatedHost: SSHHost = isKeyAuth
-          ? { ...host, passphrase: enteredValue }
-          : { ...host, password: enteredValue };
-        if (save) {
-          await handleSaveHost(updatedHost);
-        }
-        then(updatedHost);
-      },
-    });
-  };
-
   const handleConnectTerminal = (host: SSHHost) => openSSHTerminal(host);
 
   /** `cwd` only takes effect for hosts with shell integration (the start directory is set by its bootstrap). */
-  const openSSHTerminal = (host: SSHHost, cwd?: string) => {
-    // If password auth and no password saved, ask first
-    if (needsInteractiveAuth(host)) {
-      requestCredentials(host, undefined, (updatedHost) => void executeTerminalConnect(updatedHost, cwd));
-      return;
+  const openSSHTerminal = async (host: SSHHost, cwd?: string) => {
+    try {
+      await withCredentials(host, (current) => connectInNewTab(current, cwd));
+    } catch (err: unknown) {
+      const message = err instanceof Error ? err.message : String(err || '');
+      showToast(`SSH-Verbindung fehlgeschlagen: ${message}`, 'error');
     }
-
-    void executeTerminalConnect(host, cwd);
   };
 
   const handleConnectLocalTerminal = () => void startLocalTerminal();
@@ -471,7 +389,8 @@ export const App: React.FC = () => {
     }
   };
 
-  const executeTerminalConnect = async (host: SSHHost, cwd?: string) => {
+  /** The tab only stays open if the connection succeeds. */
+  const connectInNewTab = async (host: SSHHost, cwd?: string): Promise<true | null> => {
     const sessionId = newSessionId('term');
     const newSession: SSHSession = {
       id: sessionId,
@@ -484,23 +403,17 @@ export const App: React.FC = () => {
     setSessions((prev) => [...prev, newSession]);
     setActiveSessionId(sessionId);
     setCurrentTab('terminal');
-    if (window.electronAPI) {
-      try {
-        await window.electronAPI.connectSSH(sessionId, host, 80, 24, { cwd });
-        setSessions((prev) =>
-          prev.map((s) => (s.id === sessionId ? { ...s, connected: true } : s))
-        );
-      } catch (err: unknown) {
-        removeTerminalSession(sessionId);
-        const msg = err instanceof Error ? err.message : String(err || '');
-
-        if (AUTH_ERROR_PATTERN.test(msg)) {
-          requestCredentials(host, msg, (updatedHost) => void executeTerminalConnect(updatedHost, cwd));
-        } else {
-          showToast(`SSH-Verbindung fehlgeschlagen: ${msg}`, 'error');
-        }
-      }
+    if (!window.electronAPI) return null;
+    try {
+      await window.electronAPI.connectSSH(sessionId, host, 80, 24, { cwd });
+    } catch (err: unknown) {
+      removeTerminalSession(sessionId);
+      throw err;
     }
+    setSessions((prev) =>
+      prev.map((s) => (s.id === sessionId ? { ...s, connected: true } : s))
+    );
+    return true;
   };
 
   /** Directory the shell of a session last reported (OSC 7); reconnects start there again. */
@@ -559,29 +472,25 @@ export const App: React.FC = () => {
   // Reconnects an existing SSH tab in place, prompting for credentials when needed.
   const reconnectSSHSession = async (target: SSHSession, host: SSHHost, cols: number, rows: number) => {
     const api = window.electronAPI;
-    if (!api || !sessionsRef.current.some((s) => s.id === target.id)) return;
-    const retry = (updatedHost: SSHHost) => void reconnectSSHSession(target, updatedHost, cols, rows);
-    if (needsInteractiveAuth(host)) {
-      requestCredentials(host, undefined, retry);
-      return;
-    }
+    if (!api) return;
+    const isOpen = () => sessionsRef.current.some((s) => s.id === target.id);
     try {
-      await api.connectSSH(target.id, host, cols, rows, { cwd: reportedCwd(target.id) });
-      if (!sessionsRef.current.some((s) => s.id === target.id)) {
-        void api.disconnectSSH(target.id);
-        return;
-      }
-      // Keep entered credentials in memory so later (auto-)reconnects do not prompt again.
-      setSessions((prev) =>
-        prev.map((s) => (s.id === target.id ? { ...s, host, connected: true } : s))
-      );
-      showToast(`Sitzung "${target.title}" neu verbunden.`, 'success', 2500);
+      const connected = await withCredentials(host, async (current) => {
+        if (!isOpen()) return null;
+        await api.connectSSH(target.id, current, cols, rows, { cwd: reportedCwd(target.id) });
+        if (!isOpen()) {
+          void api.disconnectSSH(target.id);
+          return null;
+        }
+        // Keep entered credentials in memory so later (auto-)reconnects do not prompt again.
+        setSessions((prev) =>
+          prev.map((s) => (s.id === target.id ? { ...s, host: current, connected: true } : s))
+        );
+        return true;
+      });
+      if (connected) showToast(`Sitzung "${target.title}" neu verbunden.`, 'success', 2500);
     } catch (err: unknown) {
       const message = err instanceof Error ? err.message : String(err);
-      if (AUTH_ERROR_PATTERN.test(message)) {
-        requestCredentials(host, message, retry);
-        return;
-      }
       showToast(`Neuverbindung fehlgeschlagen: ${message}`, 'error');
     }
   };
@@ -594,7 +503,7 @@ export const App: React.FC = () => {
     } else if (target.type === 'serial' && target.serialConfig) {
       void handleConnectSerial(target.serialConfig, target.title);
     } else if (target.type === 'ssh' && target.host) {
-      openSSHTerminal(target.host, cwd);
+      void openSSHTerminal(target.host, cwd);
     }
   };
 
@@ -699,7 +608,7 @@ export const App: React.FC = () => {
       if (reconnectJobsRef.current.get(sessionId) !== job) return;
       job.inFlight = false;
       const message = err instanceof Error ? err.message : String(err);
-      if (AUTH_ERROR_PATTERN.test(message) || HOST_KEY_ERROR_PATTERN.test(message)) {
+      if (isAuthError(message) || HOST_KEY_ERROR_PATTERN.test(message)) {
         stopAutoReconnect(sessionId);
         terminalBridgeRef.current?.writeNotice(
           sessionId,
@@ -722,7 +631,7 @@ export const App: React.FC = () => {
     terminalBridgeRef.current?.writeNotice(sessionId, 'Automatische Neuverbindung abgebrochen.', 'warning');
   };
 
-  const handleSSHClosed = (sessionId: string) => {
+  const handleSSHClosed = (sessionId: string, exitCode?: number) => {
     forwardToastsRef.current.delete(sessionId);
     // Tab already gone: closed by the user (Cmd+W, close button), not a drop.
     const session = sessionsRef.current.find((s) => s.id === sessionId);
@@ -730,9 +639,15 @@ export const App: React.FC = () => {
     setSessions((prev) =>
       prev.map((s) => (s.id === sessionId ? { ...s, connected: false } : s))
     );
+    if (exitCode !== undefined) {
+      // Ended with `exit` or ⌃D: connecting again is up to the user.
+      const status = exitCode === 0 ? '' : ` (Exit-Status ${exitCode})`;
+      terminalBridgeRef.current?.writeNotice(sessionId, `Sitzung beendet${status}.`, 'info');
+      return;
+    }
     // Only drops of an established connection qualify; failed connects reject connectSSH without ssh:closed.
     if (!session.connected || !session.host || reconnectJobsRef.current.has(sessionId)) return;
-    if (!loadTerminalSettings().autoReconnect || needsInteractiveAuth(session.host)) return;
+    if (!loadTerminalSettings().autoReconnect || findMissingPassword(session.host, hostsRef.current)) return;
     reconnectJobsRef.current.set(sessionId, { attempt: 0, timer: null, inFlight: false });
     scheduleReconnectAttempt(sessionId, 'Verbindung getrennt');
   };
@@ -804,7 +719,7 @@ export const App: React.FC = () => {
           } else if (session.type === 'serial' && session.serialConfig) {
             await api.connectSerial(session.id, session.serialConfig);
           } else if (session.host) {
-            if (needsInteractiveAuth(session.host)) {
+            if (findMissingPassword(session.host, loadedHosts)) {
               terminalBridgeRef.current?.writeNotice(
                 session.id,
                 'Passwort erforderlich – „Neu verbinden“ klicken, um die Sitzung zu öffnen.',
@@ -1171,7 +1086,7 @@ export const App: React.FC = () => {
                 selectedHost={sftpSelectedHost || (hosts[0] || null)}
                 requestedPath={sftpPathRequest}
                 onSelectHost={setSftpSelectedHost}
-                onSaveHost={handleSaveHost}
+                withCredentials={withCredentials}
                 onOpenTerminal={(host) => {
                   handleConnectTerminal(host);
                   setCurrentTab('terminal');
@@ -1280,112 +1195,7 @@ export const App: React.FC = () => {
         })()}
       </div>
 
-      {/* Interactive Auth Prompt Modal */}
-      {authPrompt && (
-        <div className="fixed inset-0 bg-black/60 backdrop-blur-sm flex items-center justify-center z-50 p-4">
-          <div className="bg-zinc-900 border border-zinc-700 rounded-2xl w-full max-w-sm shadow-2xl overflow-hidden">
-            <div className="px-5 py-4 border-b border-zinc-800 flex items-center justify-between">
-              <h3 className="font-semibold text-sm text-zinc-100 flex items-center gap-2">
-                <Lock className="w-4 h-4 text-blue-400" />
-                {authPrompt.host.authType === 'key'
-                  ? 'Schlüssel-Passphrase'
-                  : 'SSH-Passwort erforderlich'}
-              </h3>
-              <button
-                onClick={() => setAuthPrompt(null)}
-                className="p-1 hover:bg-zinc-800 text-zinc-400 hover:text-zinc-200 rounded-md"
-              >
-                <X className="w-4 h-4" />
-              </button>
-            </div>
-
-            <form
-              onSubmit={(e) => {
-                e.preventDefault();
-                if (!authPasswordInput) {
-                  alert(
-                    authPrompt.host.authType === 'key'
-                      ? 'Bitte gib die Schlüssel-Passphrase ein.'
-                      : 'Bitte gib das Passwort ein.'
-                  );
-                  return;
-                }
-                const promptAction = authPrompt.onSuccess;
-                setAuthPrompt(null);
-                promptAction(authPasswordInput, savePasswordCheck);
-              }}
-              className="p-5 space-y-4"
-            >
-              <div>
-                <div className="flex items-center gap-2 mb-2">
-                  <div className="w-6 h-6 rounded bg-blue-500/10 flex items-center justify-center text-blue-400">
-                    <Server className="w-3.5 h-3.5" />
-                  </div>
-                  <span className="text-xs font-mono text-zinc-200 truncate">
-                    {authPrompt.host.username}@{authPrompt.host.hostname}:{authPrompt.host.port}
-                  </span>
-                </div>
-
-                {authPrompt.error && (
-                  <div className="mb-3 p-2.5 rounded-lg bg-red-500/10 border border-red-500/20 flex items-start gap-2 text-xs text-red-300">
-                    <AlertCircle className="w-4 h-4 text-red-400 shrink-0 mt-0.5" />
-                    <span>{authPrompt.error}</span>
-                  </div>
-                )}
-
-                <label className="block text-xs font-medium text-zinc-400 mb-1">
-                  {authPrompt.host.authType === 'key'
-                    ? 'Passphrase für den privaten SSH-Schlüssel eingeben'
-                    : 'Passwort'}
-                </label>
-                <input
-                  type="password"
-                  autoFocus
-                  required
-                  placeholder={
-                    authPrompt.host.authType === 'key'
-                      ? 'Passphrase für den privaten SSH-Schlüssel eingeben...'
-                      : 'Passwort eingeben...'
-                  }
-                  value={authPasswordInput}
-                  onChange={(e) => setAuthPasswordInput(e.target.value)}
-                  className="w-full bg-zinc-950 border border-zinc-700 rounded-lg px-3 py-2 text-xs text-zinc-100 focus:outline-none focus:border-blue-500"
-                />
-              </div>
-
-              <label className="flex items-center gap-2 text-xs text-zinc-400 cursor-pointer">
-                <input
-                  type="checkbox"
-                  checked={savePasswordCheck}
-                  onChange={(e) => setSavePasswordCheck(e.target.checked)}
-                  className="rounded bg-zinc-950 border-zinc-700 text-blue-600 focus:ring-0"
-                />
-                <span>
-                  {authPrompt.host.authType === 'key'
-                    ? 'Passphrase für diesen Host speichern'
-                    : 'Passwort für diesen Host speichern'}
-                </span>
-              </label>
-
-              <div className="flex items-center justify-end gap-2 pt-3 border-t border-zinc-800">
-                <button
-                  type="button"
-                  onClick={() => setAuthPrompt(null)}
-                  className="px-3 py-1.5 text-xs text-zinc-400 hover:text-zinc-200 hover:bg-zinc-800 rounded-lg transition-colors"
-                >
-                  Abbrechen
-                </button>
-                <button
-                  type="submit"
-                  className="px-4 py-1.5 text-xs font-medium bg-blue-600 hover:bg-blue-500 text-white rounded-lg transition-colors"
-                >
-                  Verbinden
-                </button>
-              </div>
-            </form>
-          </div>
-        </div>
-      )}
+      {credentialPrompt}
 
       {/* Serial Connection Configuration Modal */}
       <ErrorBoundary area="Serielle Verbindung" variant="overlay">

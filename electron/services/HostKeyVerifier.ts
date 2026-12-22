@@ -46,6 +46,17 @@ export class HostKeyVerifier {
     }
   }
 
+  /** Type of the key stored for this host, so the server can be asked for exactly that one. */
+  knownKeyType(hostname: string, port: number): string | undefined {
+    const normalizedHost = hostname.trim().toLowerCase();
+    try {
+      return this.readKeys().find((entry) => entry.hostname === normalizedHost && entry.port === port)?.algorithm;
+    } catch {
+      // verify() reports an unreadable database.
+      return undefined;
+    }
+  }
+
   async verify(hostname: string, port: number, key: Buffer, isActive: () => boolean): Promise<string | null> {
     const normalizedHost = hostname.trim().toLowerCase();
     const endpoint = JSON.stringify([normalizedHost, port]);
