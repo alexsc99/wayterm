@@ -3,6 +3,7 @@ import { describe, expect, it } from 'vitest';
 import type { Client, SFTPWrapper } from 'ssh2';
 import { resolveDirectoryPath } from '../electron/services/sftp/remoteFileOps';
 import type { PoolEntry } from '../electron/services/sftp/types';
+import type { SshLink } from '../electron/services/SshLinks';
 
 const HOME = '/home/alex';
 
@@ -27,12 +28,14 @@ function sftpEntry(calls: string[] = []): PoolEntry {
   } as unknown as SFTPWrapper;
   return {
     key: 'test',
+    hostId: 'test',
+    link: {} as SshLink,
     client: {} as Client,
     sftp,
     mode: 'sftp',
     idleTimer: null,
     activeOperations: 0,
-    isClosed: false,
+    closed: new AbortController(),
   };
 }
 
@@ -51,12 +54,14 @@ function execEntry(stdout: string, code: number, commands: string[] = []): PoolE
   } as unknown as Client;
   return {
     key: 'test',
+    hostId: 'test',
+    link: {} as SshLink,
     client,
     sftp: null,
     mode: 'scp',
     idleTimer: null,
     activeOperations: 0,
-    isClosed: false,
+    closed: new AbortController(),
   };
 }
 

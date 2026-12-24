@@ -1,6 +1,6 @@
 import React, { useState, useEffect } from 'react';
 import { version as appVersion } from '../../package.json';
-import { Server, Terminal, FolderGit2, Send, Key, Plus, Cable, PanelLeftClose, PanelLeft, Palette } from 'lucide-react';
+import { Server, Terminal, FolderGit2, Send, Key, Plus, Cable, PanelLeftClose, Palette } from 'lucide-react';
 export type ActiveTab = 'hosts' | 'terminal' | 'sftp' | 'scp' | 'keys';
 
 interface NavigationProps {
@@ -10,7 +10,7 @@ interface NavigationProps {
   onNewHost: () => void;
   onOpenSerialModal?: () => void;
   isCollapsed?: boolean;
-  onToggleCollapse?: () => void;
+  onCollapse?: () => void;
   onOpenAppearance?: () => void;
 }
 
@@ -21,7 +21,7 @@ export const Navigation: React.FC<NavigationProps> = ({
   onNewHost,
   onOpenSerialModal,
   isCollapsed = false,
-  onToggleCollapse,
+  onCollapse,
   onOpenAppearance,
 }) => {
   const [systemBadge, setSystemBadge] = useState('macOS arm64');
@@ -85,19 +85,15 @@ export const Navigation: React.FC<NavigationProps> = ({
   return (
     <aside
       className={`app-navigation h-screen border-r flex flex-col justify-between select-none shrink-0 z-20 transition-all duration-200 ${
-        isCollapsed ? 'w-16' : 'w-64'
+        isCollapsed ? 'w-20' : 'w-64'
       }`}
     >
-      {/* Top Section with Traffic lights offset & Brand */}
+      {/* Brand next to the window buttons of macOS. Collapsed there is only room for those; the header has the same toggle. */}
       <div>
-        <div
-          className={`h-14 titlebar-drag-region flex items-center justify-between border-b border-zinc-800/50 ${
-            isCollapsed ? 'px-3 justify-center' : 'pl-20 pr-3'
-          }`}
-        >
+        <div className={`h-14 titlebar-drag-region flex items-center justify-between border-b border-zinc-800/50 ${isCollapsed ? '' : 'pl-20 pr-3'}`}>
           {!isCollapsed && (
             <div className="flex items-center gap-2.5 no-drag">
-              <div className="w-6 h-6 rounded-lg bg-blue-600 flex items-center justify-center font-bold text-xs text-white shadow-sm">
+              <div className="w-6 h-6 shrink-0 rounded-lg bg-blue-600 flex items-center justify-center font-bold text-xs text-white shadow-sm">
                 W
               </div>
               <div>
@@ -111,20 +107,20 @@ export const Navigation: React.FC<NavigationProps> = ({
             </div>
           )}
 
-          {onToggleCollapse && (
+          {!isCollapsed && onCollapse && (
             <button
-              onClick={onToggleCollapse}
-              aria-label={isCollapsed ? 'Seitenleiste ausklappen' : 'Seitenleiste einklappen'}
-              aria-expanded={!isCollapsed}
+              onClick={onCollapse}
+              aria-label="Seitenleiste einklappen"
+              aria-expanded
               aria-controls="main-navigation"
               className="p-1 rounded-lg text-zinc-400 hover:text-zinc-200 hover:bg-zinc-800 transition-colors no-drag cursor-pointer"
-              title={isCollapsed ? 'Seitenleiste ausklappen (⌘B)' : 'Seitenleiste einklappen (⌘B)'}
+              title="Seitenleiste einklappen (⌘B)"
             >
-              {isCollapsed ? <PanelLeft className="w-4 h-4" /> : <PanelLeftClose className="w-4 h-4" />}
+              <PanelLeftClose className="w-4 h-4" />
             </button>
           )}
         </div>
-        <div className={isCollapsed ? 'px-2 pt-3' : 'px-3 pt-4'}>
+        <div className={`px-3 ${isCollapsed ? 'pt-3' : 'pt-4'}`}>
           {!isCollapsed && (
             <div className="px-3 pb-2 text-[10px] uppercase font-bold tracking-wider text-zinc-500">
               Bereiche

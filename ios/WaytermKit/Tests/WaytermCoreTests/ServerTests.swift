@@ -24,6 +24,8 @@ final class TestServer {
         _ = try Self.makeKey(type: hostKey, at: folder.appending(path: "host"))
         try authorized.joined(separator: "\n").write(
             to: folder.appending(path: "authorized"), atomically: true, encoding: .utf8)
+        // Shells must not run what the user has set up for theirs. Without the file zsh would ask what to do.
+        try Data().write(to: folder.appending(path: ".zshrc"))
         port = Int.random(in: 20000...48000)
         let config = """
             ListenAddress 127.0.0.1
@@ -32,6 +34,8 @@ final class TestServer {
             AuthorizedKeysFile "\(folder.path)/authorized"
             PidFile none
             StrictModes no
+            SetEnv "HOME=\(folder.path)"
+            PermitUserRC no
             UsePAM no
             PasswordAuthentication no
             KbdInteractiveAuthentication no
@@ -186,7 +190,7 @@ func run(_ line: String, on connection: SSHConnection) async throws -> (output: 
         await #expect(throws: SSHError.self) { try await SSHConnection.connect(chain: broken, verifier: AcceptAll()) }
         broken = chain
         broken[0].username = "niemand-\(UUID().uuidString)"
-        await #expect(throws: SSHError.jumpHost("Test", SSHError.authenticationFailed.localizedDescription)) {
+        await #expect(throws: SSHError.jumpHost("Test", .authenticationFailed)) {
             try await SSHConnection.connect(chain: broken, verifier: AcceptAll())
         }
     }
@@ -295,29 +299,6 @@ func run(_ line: String, on connection: SSHConnection) async throws -> (output: 
         FileManager.default.createFile(atPath: empty, contents: nil)
         try await sftp.download(empty, to: copy)
         #expect(try Data(contentsOf: copy).isEmpty)
-    }
-
-    @Test(arguments: ["password", "keyboard-interactive"])
-    func passwordLogin(method: String) async throws {
-        let hostKey = TestServer.directory.appending(path: UUID().uuidString)
-        _ = try TestServer.makeKey(type: "ed25519", at: hostKey)
-        let script = URL(filePath: #filePath).deletingLastPathComponent().appending(path: "password-server.cjs")
-        let process = Process(), pipe = Pipe()
-        process.executableURL = URL(filePath: "/usr/bin/env")
-        process.arguments = ["node", script.path, hostKey.path, method]
-        process.standardOutput = pipe
-        try process.run()
-        defer { process.terminate() }
-        let line = String(decoding: pipe.fileHandleForReading.availableData, as: UTF8.self)
-        let port = try #require(Int(line.trimmingCharacters(in: .whitespacesAndNewlines)), "npm install fehlt?")
-
-        var endpoint = SSHEndpoint(
-            name: "Test", hostname: "127.0.0.1", port: port, username: "tester", password: "richtig")
-        let connection = try await connect([endpoint])
-        #expect(try await run("", on: connection).output == "willkommen")
-        connection.close()
-        endpoint.password = "falsch"
-        await #expect(throws: SSHError.authenticationFailed) { try await connect([endpoint]) }
     }
 }
 #endif

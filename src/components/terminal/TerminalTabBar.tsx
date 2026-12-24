@@ -1,7 +1,7 @@
 import React, { useEffect, useRef } from 'react';
 import { Laptop, Server, Cable, X, Plus, ChevronDown, Pencil, RefreshCw, Radio } from 'lucide-react';
 import type { SSHSession } from '../../types';
-import { describeReconnect, type PaneSessions, type SessionReconnectState } from './model';
+import { describeReconnect, type PaneSessions, type SessionConnectionState } from './model';
 
 interface TerminalTabBarProps {
   sessions: SSHSession[];
@@ -12,7 +12,7 @@ interface TerminalTabBarProps {
   broadcastIds: ReadonlySet<string> | null;
   bellSessionIds: Set<string>;
   activitySessionIds: Set<string>;
-  reconnectStates: Record<string, SessionReconnectState>;
+  connectionStates: Record<string, SessionConnectionState>;
   renamingId: string | null;
   renameValue: string;
   renameError: boolean;
@@ -35,7 +35,7 @@ export const TerminalTabBar: React.FC<TerminalTabBarProps> = ({
   broadcastIds,
   bellSessionIds,
   activitySessionIds,
-  reconnectStates,
+  connectionStates,
   renamingId,
   renameValue,
   renameError,
@@ -63,7 +63,7 @@ export const TerminalTabBar: React.FC<TerminalTabBarProps> = ({
           const isActive = session.id === activeSessionId;
           const hasBell = !isActive && bellSessionIds.has(session.id);
           const hasActivity = !isActive && activitySessionIds.has(session.id);
-          const reconnect = reconnectStates[session.id];
+          const state = connectionStates[session.id];
           const paneIndex = splitPanes ? splitPanes.indexOf(session.id) : -1;
           const tabTone = isActive
             ? 'bg-zinc-950 border-zinc-700 text-blue-400 shadow-[inset_0_-2px_0_0_rgb(var(--c-blue-500))]'
@@ -84,22 +84,28 @@ export const TerminalTabBar: React.FC<TerminalTabBarProps> = ({
               }}
             >
               {session.type === 'local' ? <Laptop className="w-3.5 h-3.5" /> : session.type === 'serial' ? <Cable className="w-3.5 h-3.5 text-amber-400" /> : <Server className="w-3.5 h-3.5" />}
-              {reconnect ? (
-                <span title={`Verbinde neu … ${describeReconnect(reconnect)}`} aria-label="Verbinde neu" className="flex">
+              {state?.phase === 'connecting' ? (
+                <span title="Verbinde …" aria-label="Verbinde" className="flex">
+                  <RefreshCw className="w-3 h-3 text-zinc-400 animate-spin" />
+                </span>
+              ) : state && state.phase !== 'login' ? (
+                <span title={`Verbinde neu … ${describeReconnect(state)}`} aria-label="Verbinde neu" className="flex">
                   <RefreshCw className="w-3 h-3 text-amber-400 animate-spin" />
                 </span>
               ) : (
                 <span
                   className={`w-1.5 h-1.5 rounded-full ${
-                    !session.connected
-                      ? 'bg-red-500'
-                      : hasBell
-                        ? 'bg-amber-400 animate-ping'
-                        : hasActivity
-                          ? 'bg-sky-400 animate-pulse'
-                          : 'bg-emerald-500'
+                    state
+                      ? 'bg-amber-400'
+                      : !session.connected
+                        ? 'bg-red-500'
+                        : hasBell
+                          ? 'bg-amber-400 animate-ping'
+                          : hasActivity
+                            ? 'bg-sky-400 animate-pulse'
+                            : 'bg-emerald-500'
                   }`}
-                  title={hasBell ? 'Signalton (Bell)' : hasActivity ? 'Neue Ausgabe' : session.connected ? 'Verbunden' : 'Getrennt'}
+                  title={state ? 'Anmeldung nötig' : hasBell ? 'Signalton (Bell)' : hasActivity ? 'Neue Ausgabe' : session.connected ? 'Verbunden' : 'Getrennt'}
                 />
               )}
               {renamingId === session.id ? (

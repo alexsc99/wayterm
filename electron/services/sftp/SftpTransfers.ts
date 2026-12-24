@@ -14,11 +14,18 @@ import {
   realpathWithTimeout,
   statWithTimeout,
 } from './sftpHelpers';
+import { TRANSFER_CANCELLED } from '../../../src/utils/transferNotice';
 
 const TYPE_MASK = 0o170000;
 const DIRECTORY = 0o040000;
 const REGULAR_FILE = 0o100000;
 const LINK_TIMEOUT_MS = 15_000;
+
+/**
+ * Blocks of 32 KB on their way at once. Every key press in a terminal on the same connection has to wait for
+ * them: at 2 MB/s for half a second with 32 blocks, for 0.1 s with 8. The transfer is equally fast.
+ */
+const concurrencyOn = ({ link }: PoolEntry): number => (link.isShared() ? 8 : 32);
 
 interface RemoteTreeItem {
   remotePath: string;
@@ -36,7 +43,8 @@ function isEntryUnavailable(err: unknown): boolean {
 
 /**
  * File/directory upload and download over the SFTP subsystem (fastPut/fastGet).
- * Cancelling an in-flight file destroys its pooled connection via the pool.
+ * Cancelling an in-flight file closes its pooled connection via the pool, which also ends or
+ * restarts everything else that runs on it.
  */
 export class SftpTransfers {
   constructor(private readonly pool: ConnectionPool) {}
@@ -55,7 +63,7 @@ export class SftpTransfers {
     onDeltaBytes: (delta: number, fileName: string) => void
   ): Promise<void> {
     if (control.cancelled) {
-      throw new Error('Übertragung abgebrochen');
+      throw new Error(TRANSFER_CANCELLED);
     }
 
     const fileName = path.basename(localFilePath);
@@ -77,33 +85,25 @@ export class SftpTransfers {
         const cleanup = () => {
           const idx = control.abortCallbacks.indexOf(onAbort);
           if (idx !== -1) control.abortCallbacks.splice(idx, 1);
-          entry.client.removeListener('close', onClose);
-        };
-        const onClose = () => {
-          if (settled) return;
-          settled = true;
-          cleanup();
-          reject(new Error('SSH-Verbindung während der Übertragung geschlossen.'));
         };
 
         const onAbort = () => {
           if (settled) return;
           settled = true;
           cleanup();
-          this.pool.evict(entry.key, entry, false);
-          reject(new Error('Übertragung abgebrochen'));
+          this.pool.evict(entry);
+          reject(new Error(TRANSFER_CANCELLED));
         };
         control.abortCallbacks.push(onAbort);
-        entry.client.once('close', onClose);
 
         sftp.fastPut(
           localFilePath,
           remoteFilePath,
           {
-            concurrency: 32,
+            concurrency: concurrencyOn(entry),
             chunkSize: 32768,
             step: (totalTransferred) => {
-              if (settled) return;
+              if (settled || entry.closed.signal.aborted) return;
               if (control.cancelled) {
                 onAbort();
                 return;
@@ -118,7 +118,7 @@ export class SftpTransfers {
             settled = true;
             cleanup();
             if (control.cancelled) {
-              return reject(new Error('Übertragung abgebrochen'));
+              return reject(new Error(TRANSFER_CANCELLED));
             }
             if (err) return reject(err);
             resolve();
@@ -195,7 +195,7 @@ export class SftpTransfers {
     }
 
     const tree = await collectLocalTree(resolvedLocalPath, control);
-    if (control.cancelled) throw new Error('Übertragung abgebrochen');
+    if (control.cancelled) throw new Error(TRANSFER_CANCELLED);
     await ensureRemoteDirSFTP(sftp, normalizedRemote);
 
     let transferred = 0;
@@ -204,7 +204,7 @@ export class SftpTransfers {
 
     for (const item of tree.entries) {
       if (control.cancelled) {
-        throw new Error('Übertragung abgebrochen');
+        throw new Error(TRANSFER_CANCELLED);
       }
       const remoteItemPath = path.posix.join(normalizedRemote, item.relativePath);
       if (item.isDirectory) {
@@ -246,7 +246,7 @@ export class SftpTransfers {
         filesTransferred++;
       }
     }
-    if (control.cancelled) throw new Error('Übertragung abgebrochen');
+    if (control.cancelled) throw new Error(TRANSFER_CANCELLED);
 
     emitProgress(window, {
       transferId,
@@ -271,11 +271,11 @@ export class SftpTransfers {
     onDeltaBytes: (delta: number, fileName: string) => void
   ): Promise<void> {
     if (control.cancelled) {
-      throw new Error('Übertragung abgebrochen');
+      throw new Error(TRANSFER_CANCELLED);
     }
 
     await fs.promises.mkdir(path.dirname(localFilePath), { recursive: true });
-    if (control.cancelled) throw new Error('Übertragung abgebrochen');
+    if (control.cancelled) throw new Error(TRANSFER_CANCELLED);
     const fileName = path.posix.basename(remoteFilePath);
 
     if (fileSize === 0) {
@@ -288,33 +288,25 @@ export class SftpTransfers {
         const cleanup = () => {
           const idx = control.abortCallbacks.indexOf(onAbort);
           if (idx !== -1) control.abortCallbacks.splice(idx, 1);
-          entry.client.removeListener('close', onClose);
-        };
-        const onClose = () => {
-          if (settled) return;
-          settled = true;
-          cleanup();
-          reject(new Error('SSH-Verbindung während der Übertragung geschlossen.'));
         };
 
         const onAbort = () => {
           if (settled) return;
           settled = true;
           cleanup();
-          this.pool.evict(entry.key, entry, false);
-          reject(new Error('Übertragung abgebrochen'));
+          this.pool.evict(entry);
+          reject(new Error(TRANSFER_CANCELLED));
         };
         control.abortCallbacks.push(onAbort);
-        entry.client.once('close', onClose);
 
         sftp.fastGet(
           remoteFilePath,
           localFilePath,
           {
-            concurrency: 32,
+            concurrency: concurrencyOn(entry),
             chunkSize: 32768,
             step: (totalTransferred) => {
-              if (settled) return;
+              if (settled || entry.closed.signal.aborted) return;
               if (control.cancelled) {
                 onAbort();
                 return;
@@ -329,7 +321,7 @@ export class SftpTransfers {
             settled = true;
             cleanup();
             if (control.cancelled) {
-              return reject(new Error('Übertragung abgebrochen'));
+              return reject(new Error(TRANSFER_CANCELLED));
             }
             if (err) return reject(err);
             resolve();
@@ -363,7 +355,7 @@ export class SftpTransfers {
 
     // `ancestors` are the real paths down to the current directory; reaching one again is a link loop.
     const walk = async (currRemote: string, relPath: string, ancestors: string[]) => {
-      if (control.cancelled) throw new Error('Übertragung abgebrochen');
+      if (control.cancelled) throw new Error(TRANSFER_CANCELLED);
       const list = await new Promise<
         Array<{ filename: string; attrs: { mode: number; size: number; mtime: number } }>
       >((resolve, reject) => {
@@ -376,7 +368,7 @@ export class SftpTransfers {
       });
 
       for (const entry of list) {
-        if (control.cancelled) throw new Error('Übertragung abgebrochen');
+        if (control.cancelled) throw new Error(TRANSFER_CANCELLED);
         if (entry.filename === '.' || entry.filename === '..') continue;
         assertPlainFileName(entry.filename);
         const fullRemote = path.posix.join(currRemote, entry.filename);
@@ -497,14 +489,14 @@ export class SftpTransfers {
 
     await fs.promises.mkdir(resolvedLocalPath, { recursive: true });
     const tree = await this.collectRemoteTreeSFTP(sftp, normalizedRemote, control);
-    if (control.cancelled) throw new Error('Übertragung abgebrochen');
+    if (control.cancelled) throw new Error(TRANSFER_CANCELLED);
     const total = tree.totalBytes;
     let transferred = 0;
     let filesTransferred = 0;
 
     for (const item of tree.items) {
       if (control.cancelled) {
-        throw new Error('Übertragung abgebrochen');
+        throw new Error(TRANSFER_CANCELLED);
       }
       const localItemPath = path.join(resolvedLocalPath, ...item.relativePath.split('/'));
       if (item.isDirectory) {
@@ -549,7 +541,7 @@ export class SftpTransfers {
         tree.skipped.push(item.relativePath);
       }
     }
-    if (control.cancelled) throw new Error('Übertragung abgebrochen');
+    if (control.cancelled) throw new Error(TRANSFER_CANCELLED);
 
     emitProgress(window, {
       transferId,

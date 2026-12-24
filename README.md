@@ -9,12 +9,13 @@ SSH-, SFTP-, SCP- und Seriell-Terminal für macOS (Apple Silicon), gebaut mit El
 - **Shell-Integration** (OSC 7/133; lokal für zsh, bash und fish automatisch, für SSH-Hosts per Host-Einstellung): Befehlsmarken mit Exit-Status am Rand, zum vorherigen/nächsten Prompt springen (⌘↑/⌘↓), Ausgabe des letzten Befehls kopieren (⌘⇧A), Benachrichtigung, wenn lange Befehle im Hintergrund enden, SFTP und „Duplizieren“ im aktuellen Verzeichnis. Für SSH startet Wayterm die Shell über einen Exec-Kanal mit temporären Startdateien; auf dem Server bleibt nichts zurück, die Begrüßung (MOTD) entfällt dabei.
 - **Ausgabe:** Live-Hervorhebung mit eigenen Regeln und Triggern (Mitteilung bei Treffer), Fenstertitel der Shell als Tab-Name, OSC 52 (Programme schreiben in die Zwischenablage, optional), korrekte Breite von Emoji/CJK (Unicode 11)
 - **Erscheinungsbild (⌘,):** App-Themes (dunkel und hell) mit wählbarer Akzentfarbe, Terminal-Themes als Vorlagen oder mit frei einstellbaren Farben
-- **SSH:** Passwort-, Schlüssel- und ssh-agent-Anmeldung, Jump-Host (ProxyJump), Agent-Weiterleitung, Port-Weiterleitungen (`-L`, `-R`, `-D`/SOCKS5), Host-Key-Prüfung
+- **SSH:** Anmeldung mit Passwort, Schlüssel oder ssh-agent, auch mit zweitem Faktor (Einmalcode oder Bestätigung auf dem Handy), Jump-Host (ProxyJump), Proxy-Befehl (ProxyCommand, z. B. für gcloud, AWS SSM oder cloudflared), Agent-Weiterleitung, Host-Key-Prüfung. Braucht die Anmeldung dich selbst, teilen sich Terminals, Dateimanager und Tunnel eine Verbindung: ein Code genügt für alle.
+- **Tunnel:** Port-Weiterleitungen (`-L`, `-R`, `-D`/SOCKS5) starten mit dem ersten Terminal oder über „Tunnel“ auf der Host-Karte und laufen ohne offenen Tab weiter, bis du sie in der Statusleiste stoppst oder Wayterm beendest. Nach einer Unterbrechung kommen sie von selbst zurück; braucht der Host dich für die Anmeldung, warten sie, bis du dich wieder anmeldest. Einen gestoppten Tunnel startest du über „Tunnel“ auf der Host-Karte wieder.
 - **Stabilität:** Flusskontrolle bei schneller Ausgabe, automatische SSH-Wiederverbindung, Tabs samt Terminal-Inhalt nach dem Neustart wiederherstellen
 - **Dateien:** SFTP-Explorer mit SCP-Fallback, Drag & Drop, Editor für Remote-Dateien, Pfadzeile zum direkten Eintippen des Zielverzeichnisses (lokal und remote, z. B. `/opt` oder `~/logs`)
 - **Schlüssel:** Verwaltung der Schlüssel in `~/.ssh` (OpenSSH und PuTTY-PPK erkennen, Schlüssel erzeugen)
 - **Sitzungsprotokoll** in Dateien (optional, Einstellung im Terminal)
-- Import von Hosts aus `~/.ssh/config`
+- Import von Hosts aus `~/.ssh/config`, samt ProxyJump und ProxyCommand
 
 Gespeicherte Passwörter werden mit dem macOS-Schlüsselbund (Electron `safeStorage`) verschlüsselt.
 
@@ -36,6 +37,8 @@ npm run install:app     # baut, signiert und installiert nach /Applications/Wayt
 ```
 
 Die App wird mit dem selbst erstellten Zertifikat „Wayterm Local Signing“ signiert. Dadurch bleibt ihre Identität über Neubauten hinweg gleich, und „Immer erlauben“ beim Zugriff auf den Schlüsselbund gilt dauerhaft. Fehlt das Zertifikat, wird ad hoc signiert; dann fragt macOS nach jedem Neubau wieder nach dem Schlüsselbund-Passwort.
+
+`ssh2` ist auf eine Version festgelegt, weil Wayterm interne Funktionen der Bibliothek nutzt (`SshLogin.ts`, `SharedConnection.ts`). Nach einem Wechsel der Version `npm test` laufen lassen.
 
 Die App ist nicht notarisiert; auf anderen Macs warnt Gatekeeper beim ersten Start.
 

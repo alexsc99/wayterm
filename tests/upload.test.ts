@@ -13,9 +13,9 @@ import {
   shellSession,
   startSshServer,
   testHost,
-  trustAllHostKeys,
   type TestServer,
 } from './helpers/sshTestServer';
+import { testLinks } from './helpers/links';
 
 vi.mock('electron', () => ({}));
 
@@ -43,7 +43,7 @@ const afterUmask = (mode: number) => (mode & ~process.umask()).toString(8);
 beforeEach(() => {
   dir = fs.mkdtempSync(path.join(os.tmpdir(), 'wayterm-upload-'));
   fs.mkdirSync(path.join(dir, 'server'));
-  service = new SFTPService(trustAllHostKeys, () => []);
+  service = new SFTPService(testLinks().links);
 });
 
 afterEach(() => {
@@ -52,6 +52,9 @@ afterEach(() => {
   server = null;
   fs.rmSync(dir, { recursive: true, force: true });
 });
+
+const exists = async (host: ReturnType<typeof testHost>, file: string): Promise<boolean> =>
+  (await service.findExistingNames(host, path.dirname(file), [path.basename(file)])).length === 1;
 
 describe.each([
   { mode: 'SFTP', session: sftpSession, skip: !hasSftpServer },
@@ -99,9 +102,9 @@ describe.each([
   it.skipIf(skip)('knows what already exists at the target', async () => {
     const host = await connect(session(dir));
     const file = put("server/it's da.txt", 'x');
-    expect(await service.pathExists(host, file)).toBe(true);
-    expect(await service.pathExists(host, path.dirname(file))).toBe(true);
-    expect(await service.pathExists(host, `${file}.fehlt`)).toBe(false);
+    expect(await exists(host, file)).toBe(true);
+    expect(await exists(host, path.dirname(file))).toBe(true);
+    expect(await exists(host, `${file}.fehlt`)).toBe(false);
   });
 });
 
@@ -111,7 +114,7 @@ describe('existence checks', () => {
     const file = put('server/zu/datei.txt', 'x');
     fs.chmodSync(path.dirname(file), 0o000);
     try {
-      await expect(service.pathExists(host, file)).rejects.toThrow(/permission denied/i);
+      await expect(exists(host, file)).rejects.toThrow('Der Server hat das abgelehnt. Nachricht des Servers: „Permission denied“');
     } finally {
       fs.chmodSync(path.dirname(file), 0o755);
     }

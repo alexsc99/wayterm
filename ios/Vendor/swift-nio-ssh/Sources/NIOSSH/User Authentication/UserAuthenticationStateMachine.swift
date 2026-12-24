@@ -20,11 +20,8 @@ struct UserAuthenticationStateMachine {
     private let loop: EventLoop
     private var sessionID: ByteBuffer
 
-    /// Wayterm: answer for the prompts of a running keyboard-interactive attempt.
-    private var keyboardInteractiveAnswer: String?
-
-    /// Wayterm: info requests left in the running attempt, so a server cannot keep us answering forever.
-    private var remainingInfoRequests = 0
+    /// Wayterm: a keyboard-interactive attempt is running, so the server may ask questions.
+    private var isKeyboardInteractive = false
 
     /// The maximum number of `SSH_MSG_USERAUTH_REQUEST` messages this server will process before
     /// disconnecting. Taken from `SSHServerConfiguration`; `.max` for clients, which never enforce it.
@@ -129,7 +126,7 @@ extension UserAuthenticationStateMachine {
 
             // Cool, we can begin the auth dance.
             self.state = .awaitingNextRequest(attempts: 0)
-            return self.requestNextAuthRequest(methods: .all, delegate: delegate)
+            return self.requestNextAuthRequest(methods: .all, partialSuccess: false, delegate: delegate)
         case (.client, .authenticationSucceeded):
             // We should ignore all further auth messages in this state.
             return nil
@@ -247,7 +244,11 @@ extension UserAuthenticationStateMachine {
             // Ok, the server didn't like that much. Let's try another one.
             self.state = .awaitingNextRequest(attempts: attempts)
             precondition(responseCount == 1, "We don't support parallel authentication attempts yet!")
-            return self.requestNextAuthRequest(methods: .init(message), delegate: delegate)
+            return self.requestNextAuthRequest(
+                methods: .init(message),
+                partialSuccess: message.partialSuccess,
+                delegate: delegate
+            )
         case (.client, .authenticationSucceeded):
             // We should ignore all further auth messages in this state.
             return nil
@@ -273,19 +274,20 @@ extension UserAuthenticationStateMachine {
     }
 
     /// Wayterm: the server sent prompts for a keyboard-interactive attempt (RFC 4256, section 3.2).
-    mutating func receiveUserAuthInfoRequest(
+    func receiveUserAuthInfoRequest(
         _ message: SSHMessage.UserAuthInfoRequestMessage
-    ) throws -> SSHMessage.UserAuthInfoResponseMessage {
-        guard case .client = self.delegate, case .awaitingResponses = self.state,
-            let answer = self.keyboardInteractiveAnswer, self.remainingInfoRequests > 0
+    ) throws -> EventLoopFuture<SSHMessage.UserAuthInfoResponseMessage> {
+        guard case .client(let delegate) = self.delegate, case .awaitingResponses = self.state,
+            self.isKeyboardInteractive
         else {
             throw NIOSSHError.protocolViolation(
                 protocolName: Self.protocolName,
                 violation: "unexpected user auth info request"
             )
         }
-        self.remainingInfoRequests -= 1
-        return .init(responses: Array(repeating: answer, count: message.promptCount))
+        let promise = self.loop.makePromise(of: [String].self)
+        delegate.respond(to: message.challenge, responsePromise: promise)
+        return promise.futureResult.map { .init(responses: $0) }
     }
 
     mutating func receiveUserAuthBanner(_: SSHMessage.UserAuthBannerMessage) throws {
@@ -347,12 +349,7 @@ extension UserAuthenticationStateMachine {
     }
 
     mutating func sendUserAuthRequest(_ message: SSHMessage.UserAuthRequestMessage) {
-        if case .keyboardInteractive(let answer) = message.method {
-            self.keyboardInteractiveAnswer = answer
-            self.remainingInfoRequests = 8
-        } else {
-            self.keyboardInteractiveAnswer = nil
-        }
+        self.isKeyboardInteractive = message.method == .keyboardInteractive
 
         switch (self.delegate, self.state) {
         case (.client, .awaitingNextRequest(let attempts)):
@@ -494,10 +491,15 @@ extension UserAuthenticationStateMachine {
 extension UserAuthenticationStateMachine {
     fileprivate func requestNextAuthRequest(
         methods: NIOSSHAvailableUserAuthenticationMethods,
+        partialSuccess: Bool,
         delegate: NIOSSHClientUserAuthenticationDelegate
     ) -> EventLoopFuture<SSHMessage.UserAuthRequestMessage?> {
         let promise = self.loop.makePromise(of: NIOSSHUserAuthenticationOffer?.self)
-        delegate.nextAuthenticationType(availableMethods: methods, nextChallengePromise: promise)
+        delegate.nextAuthenticationType(
+            availableMethods: methods,
+            partialSuccess: partialSuccess,
+            nextChallengePromise: promise
+        )
 
         // The explicit capture list is here to force a copy of the buffer, rather than capturing self.
         return promise.futureResult.flatMapThrowing { [sessionID = self.sessionID] request in

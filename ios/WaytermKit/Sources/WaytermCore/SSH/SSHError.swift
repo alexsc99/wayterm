@@ -11,16 +11,23 @@ public enum SSHError: LocalizedError, Equatable {
     case authenticationFailed
     case noCommonAlgorithm
     case handshake(String)
-    case jumpHost(String, String)
+    /// The server has not answered a login. Perhaps nobody has confirmed it in an app, perhaps the network is to blame.
+    case unanswered(String)
+    /// The login needs the user, but may not ask them, or nobody has confirmed it in time.
+    case loginRequired
+    indirect case jumpHost(String, SSHError)
     case jumpHostMissing(String)
     case jumpHostLoop
     case missingKey
     case channel(String)
+    /// The connection works, but the server allows no other session in it.
+    case noChannel
     case closed
 
     public var errorDescription: String? {
         switch self {
-        case .unreachable(let message), .timeout(let message), .handshake(let message), .channel(let message): message
+        case .unreachable(let message), .timeout(let message), .handshake(let message), .unanswered(let message),
+            .channel(let message): message
         case .hostKeyRejected: "Host-Schlüssel wurde nicht bestätigt."
         case .hostKeyChanged(let host, let expected, let received):
             "Der Host-Schlüssel von \(host) hat sich geändert. Die Verbindung wurde aus Sicherheitsgründen abgelehnt.\n\nErwartet: \(expected)\nErhalten: \(received)\n\nDas kann auf einen Angriff oder eine Serveränderung hinweisen. Prüfe den Schlüssel unabhängig und entferne den alten Eintrag gegebenenfalls unter Einstellungen → Bekannte Hosts."
@@ -28,11 +35,14 @@ public enum SSHError: LocalizedError, Equatable {
             "Authentifizierung fehlgeschlagen: Der Server hat die Anmeldedaten abgelehnt. Bitte überprüfe Passwort, Benutzername oder SSH-Key."
         case .noCommonAlgorithm:
             "Der Server bietet kein gemeinsames Verfahren an. Wayterm für iOS benötigt AES-GCM und einen ECDH-Schlüsselaustausch (OpenSSH ab Version 6.5)."
-        case .jumpHost(let name, let message): "Jump-Host „\(name)“: \(message)"
+        case .loginRequired:
+            "Für die Anmeldung wirst du gebraucht, zum Beispiel um einen Code einzugeben oder sie in einer App zu bestätigen."
+        case .jumpHost(let name, let error): "Jump-Host „\(name)“: \(error.localizedDescription)"
         case .jumpHostMissing(let name):
             "Jump-Host nicht gefunden: „\(name)“ verweist auf einen Host, der nicht mehr gespeichert ist."
         case .jumpHostLoop: "Jump-Host-Schleife erkannt oder zu viele verschachtelte Jump-Hosts (maximal 5)."
         case .missingKey: "Für diesen Host ist kein SSH-Schlüssel ausgewählt."
+        case .noChannel: "Der Server hat keinen Kanal geöffnet."
         case .closed: "Die SSH-Verbindung wurde geschlossen."
         }
     }

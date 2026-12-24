@@ -105,26 +105,66 @@ export async function listDirectory(entry: PoolEntry, remotePath: string): Promi
   return items;
 }
 
-/** Whether a file or folder exists; errors other than "not found" are passed on. */
-export async function pathExists(entry: PoolEntry, remotePath: string): Promise<boolean> {
+/** Command that runs a script with a remote path as `$1`; through `sh`, because login shells differ in their syntax. */
+const scriptFor = (remotePath: string, script: string): string => `sh -c '${script}' sh ${escapeShellPath(remotePath)}`;
+
+/** What a path leads to (links are followed); null if there is nothing. */
+export type PathKind = 'directory' | 'file' | null;
+
+/** Errors other than "not found" are passed on. */
+export async function pathKind(entry: PoolEntry, remotePath: string): Promise<PathKind> {
   if (entry.mode === 'scp' || !entry.sftp) {
     const answer = await execConfirmed(
       entry.client,
-      `[ -e ${escapeShellPath(remotePath)} ] && echo 1 || echo 0`,
-      `Der Server hat nicht geantwortet, ob das Ziel existiert: ${remotePath}`
+      scriptFor(remotePath, 'if [ -d "$1" ]; then echo directory; elif [ -e "$1" ]; then echo file; fi'),
+      `Der Server hat nicht geantwortet, ob es diesen Pfad gibt: ${remotePath}`
     );
-    return answer.toString('utf8').trim() === '1';
+    const kind = answer.toString('utf8').trim();
+    return kind === 'directory' || kind === 'file' ? kind : null;
   }
 
   const sftp = entry.sftp;
   const targetPath = await normalizeSftpRemotePath(sftp, remotePath);
-  return new Promise<boolean>((resolve, reject) => {
-    sftp.stat(targetPath, (err) => {
-      if (!err) return resolve(true);
-      if ('code' in err && err.code === utils.sftp.STATUS_CODE.NO_SUCH_FILE) return resolve(false);
+  return new Promise((resolve, reject) => {
+    sftp.stat(targetPath, (err, stats) => {
+      if (!err) return resolve(stats.isDirectory() ? 'directory' : 'file');
+      if ('code' in err && err.code === utils.sftp.STATUS_CODE.NO_SUCH_FILE) return resolve(null);
       reject(err);
     });
   });
+}
+
+/**
+ * Those of the names that are taken in a remote folder. The server looks up each one instead of listing
+ * the folder, because only then `Datei.txt` is found for `datei.txt` where upper and lower case are the same.
+ */
+export async function findExistingNames(entry: PoolEntry, directory: string, names: string[]): Promise<string[]> {
+  if (entry.mode === 'scp' || !entry.sftp) {
+    // One command for all of them: every command needs a channel, and servers limit those.
+    const answer = await execConfirmed(
+      entry.client,
+      scriptFor(directory, 'cd "$1" && while IFS= read -r name; do if [ -e "$name" ]; then printf "%s\\n" "$name"; fi; done'),
+      `Der Server hat nicht geantwortet, was es in diesem Ordner schon gibt: ${directory}`,
+      Buffer.from(names.map((name) => `${name}\n`).join(''))
+    );
+    const existing = new Set(answer.toString('utf8').split('\n'));
+    return names.filter((name) => existing.has(name));
+  }
+
+  const kinds = await Promise.all(names.map((name) => pathKind(entry, path.posix.join(directory, name))));
+  return names.filter((_name, index) => kinds[index] !== null);
+}
+
+/** Without SFTP the shell tells the names, because the `ls` of small systems prints `?` for umlauts. */
+export async function listNames(entry: PoolEntry, directory: string): Promise<string[]> {
+  if (entry.sftp) return (await listDirectory(entry, directory)).map(({ name }) => name);
+  const answer = await execConfirmed(
+    entry.client,
+    scriptFor(directory, 'cd "$1" && for name in * .*; do if [ -e "$name" ] || [ -L "$name" ]; then printf "%s\\n" "$name"; fi; done'),
+    `Der Server hat nicht geantwortet, was es in diesem Ordner gibt: ${directory}`
+  );
+  // A download leaves out spaces at both ends as well.
+  return answer.toString('utf8').split('\n').map((name) => name.trim()).filter(isPlainFileName);
 }
 
 export async function createDirectory(entry: PoolEntry, remotePath: string): Promise<void> {

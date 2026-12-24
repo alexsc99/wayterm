@@ -148,8 +148,8 @@ extension SSHMessage {
             case none
             case publicKey(PublicKeyAuthType)
             case password(String)
-            /// Wayterm: the answer is kept locally and only sent in response to prompts.
-            case keyboardInteractive(answer: String)
+            /// Wayterm: the server replies with its questions.
+            case keyboardInteractive
         }
 
         enum PublicKeyAuthType: Equatable {
@@ -197,7 +197,7 @@ extension SSHMessage {
         static let id: UInt8 = 60
         static let maximumPromptCount = 16
 
-        var promptCount: Int
+        var challenge: NIOSSHKeyboardInteractiveChallenge
     }
 
     /// Wayterm: SSH_MSG_USERAUTH_INFO_RESPONSE
@@ -811,8 +811,8 @@ extension ByteBuffer {
 
     mutating func readUserAuthInfoRequestMessage() throws -> SSHMessage.UserAuthInfoRequestMessage? {
         try self.rewindOnNilOrError { `self` in
-            // name, instruction and language tag are not displayed.
-            guard self.readSSHString() != nil, self.readSSHString() != nil, self.readSSHString() != nil,
+            guard let name = self.readSSHStringAsString(), let instructions = self.readSSHStringAsString(),
+                self.readSSHString() != nil,  // language tag
                 let count = self.readInteger(as: UInt32.self)
             else {
                 return nil
@@ -820,10 +820,12 @@ extension ByteBuffer {
             guard count <= SSHMessage.UserAuthInfoRequestMessage.maximumPromptCount else {
                 throw NIOSSHError.invalidSSHMessage(reason: "too many keyboard-interactive prompts")
             }
+            var prompts: [NIOSSHKeyboardInteractiveChallenge.Prompt] = []
             for _ in 0..<count {
-                guard self.readSSHString() != nil, self.readSSHBoolean() != nil else { return nil }
+                guard let text = self.readSSHStringAsString(), let echo = self.readSSHBoolean() else { return nil }
+                prompts.append(.init(text: text, echo: echo))
             }
-            return .init(promptCount: Int(count))
+            return .init(challenge: .init(name: name, instructions: instructions, prompts: prompts))
         }
     }
 

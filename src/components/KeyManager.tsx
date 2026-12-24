@@ -77,7 +77,7 @@ export const KeyManager: React.FC<KeyManagerProps> = ({
         name: name.trim(),
         type,
         comment: comment.trim() || undefined,
-        passphrase: passphrase.trim() || undefined,
+        passphrase: passphrase || undefined,
       });
       setIsModalOpen(false);
       setName('');

@@ -187,8 +187,8 @@ extension NIOSSHUserAuthenticationOffer {
         /// The client would like to perform password authentication.
         case password(Password)
 
-        /// Wayterm: keyboard-interactive authentication; every prompt is answered with the password.
-        case keyboardInteractive(Password)
+        /// Wayterm: keyboard-interactive authentication; the delegate answers the questions of the server.
+        case keyboardInteractive
 
         /// The client would like to perform host-based authentication.
         ///
@@ -244,6 +244,20 @@ extension NIOSSHUserAuthenticationOffer.Offer {
     }
 }
 
+/// Wayterm: questions of the server in a keyboard-interactive attempt (RFC 4256, section 3.2).
+public struct NIOSSHKeyboardInteractiveChallenge: Hashable, Sendable {
+    public struct Prompt: Hashable, Sendable {
+        public var text: String
+        /// Whether the input may be visible.
+        public var echo: Bool
+    }
+
+    public var name: String
+    public var instructions: String
+    /// Empty if the server only has something to say. It still waits for the (empty) response.
+    public var prompts: [Prompt]
+}
+
 extension SSHMessage.UserAuthRequestMessage {
     init(request: NIOSSHUserAuthenticationOffer, sessionID: ByteBuffer) throws {
         // We only ever ask for the ssh-connection service.
@@ -262,8 +276,8 @@ extension SSHMessage.UserAuthRequestMessage {
             self.method = .publicKey(.known(key: privateKeyRequest.publicKey, signature: signature))
         case .password(let passwordRequest):
             self.method = .password(passwordRequest.password)
-        case .keyboardInteractive(let passwordRequest):
-            self.method = .keyboardInteractive(answer: passwordRequest.password)
+        case .keyboardInteractive:
+            self.method = .keyboardInteractive
         case .hostBased:
             fatalError("Unsupported")
         case .none:

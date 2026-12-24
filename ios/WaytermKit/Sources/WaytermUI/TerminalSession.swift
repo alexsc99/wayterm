@@ -34,12 +34,13 @@ final class TerminalSession: Identifiable {
     private var serverTitle = ""
 
     @ObservationIgnored let view: TerminalView
-    @ObservationIgnored private let connector: HostConnector
+    @ObservationIgnored let connector: HostConnector
     @ObservationIgnored private let settings: () -> AppSettings
     @ObservationIgnored private var shell: SSHShell?
     @ObservationIgnored private var task: Task<Void, Never>?
     @ObservationIgnored private var retryDelay: Task<Void, Never>?
     @ObservationIgnored private var size = (columns: 80, rows: 24)
+    @ObservationIgnored private var hadShell = false
 
     var host: SSHHost { connector.host }
     var title: String { serverTitle.isEmpty ? host.displayName : serverTitle }
@@ -76,7 +77,7 @@ final class TerminalSession: Identifiable {
     // MARK: Connection
 
     func connect() {
-        task?.cancel()
+        close()
         task = Task { await run() }
     }
 
@@ -91,25 +92,34 @@ final class TerminalSession: Identifiable {
 
     private func run() async {
         state = .connecting
-        var attempt = 0
+        var attempt = 0, wasUnanswered = false
         while !Task.isCancelled {
             do {
-                let wasConnected = attempt > 0
-                let exited = try await runShell { if wasConnected { self.view.feed(text: Self.resetModes + "\r\n") } }
-                if exited {
+                // Only the first attempt was started by the user, the others must not open a dialog.
+                if try await runShell(asking: attempt == 0) {
                     state = .ended
                     return
                 }
                 attempt = 0
+                wasUnanswered = false
             } catch is CancellationError {
                 // Closed by the user, or a question was dismissed.
                 if !Task.isCancelled { state = .failed("Die Verbindung wurde abgebrochen.") }
                 return
             } catch {
+                guard !Task.isCancelled else { return }
                 // Only network problems can resolve themselves; a rejected login must not be repeated.
                 guard attempt > 0, Self.isTemporary(error), attempt < Self.retryDelays.count else {
                     state = .failed(error.localizedDescription)
                     return
+                }
+                // The network may be to blame once. Every further attempt could send another message to a phone.
+                if Self.isUnanswered(error) {
+                    guard !wasUnanswered else {
+                        state = .failed(SSHError.loginRequired.localizedDescription)
+                        return
+                    }
+                    wasUnanswered = true
                 }
             }
             guard !Task.isCancelled else { return }
@@ -125,35 +135,52 @@ final class TerminalSession: Identifiable {
         }
     }
 
-    private static func isTemporary(_ error: Error) -> Bool {
+    static func isTemporary(_ error: Error) -> Bool {
         switch error as? SSHError {
-        case .unreachable, .timeout, .closed, .handshake, .jumpHost, .channel: true
+        case .unreachable, .timeout, .closed, .handshake, .unanswered, .channel, .noChannel: true
+        case .jumpHost(_, let reason): isTemporary(reason)
+        default: false
+        }
+    }
+
+    static func isUnanswered(_ error: Error) -> Bool {
+        switch error as? SSHError {
+        case .unanswered: true
+        case .jumpHost(_, let reason): isUnanswered(reason)
         default: false
         }
     }
 
     /// Returns whether the shell exited by itself; false after a connection loss.
-    private func runShell(onConnected: () -> Void) async throws -> Bool {
-        let connection = try await connector.connect()
+    private func runShell(asking: Bool) async throws -> Bool {
+        let connection = try await connector.connect(asking: asking)
         self.connection = connection
         defer {
             connection.close()
-            self.connection = nil
-            shell = nil
-            serverTitle = ""
+            // After "Neu verbinden" these may already belong to the next attempt.
+            if self.connection === connection {
+                self.connection = nil
+                shell = nil
+                serverTitle = ""
+            }
         }
         let shell = try await connection.openShell(columns: size.columns, rows: size.rows)
+        // The connection stays open while the file browser uses it.
+        defer { shell.close() }
         try Task.checkCancellation()
         self.shell = shell
         // The view may have been laid out while the shell was being opened.
         shell.resize(columns: size.columns, rows: size.rows)
-        onConnected()
+        if hadShell { view.feed(text: Self.resetModes + "\r\n") }
+        hadShell = true
         state = .connected
         for await chunk in shell.output {
             view.feed(byteArray: ArraySlice(chunk))
             shell.consumed(chunk.count)
         }
         try Task.checkCancellation()
+        // Repeating this login needs the user again; trying it anyway would only send them another code.
+        if shell.exitStatus == nil, connection.neededUser { throw SSHError.loginRequired }
         return shell.exitStatus != nil
     }
 
@@ -167,7 +194,11 @@ final class TerminalSession: Identifiable {
 }
 
 extension TerminalSession: TerminalViewDelegate {
-    func send(source: TerminalView, data: ArraySlice<UInt8>) { shell?.write(Data(data)) }
+    func send(source: TerminalView, data: ArraySlice<UInt8>) {
+        // Escape sequences are mostly answers of the terminal to a program, not keys.
+        if data.first != 0x1b { connector.questions.terminalGotInput() }
+        shell?.write(Data(data))
+    }
 
     func sizeChanged(source: TerminalView, newCols: Int, newRows: Int) {
         guard newCols > 1, newRows > 1 else { return }

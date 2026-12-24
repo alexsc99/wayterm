@@ -25,6 +25,9 @@ export function newEd25519Key(): string {
 
 const defaultHostKey = newEd25519Key();
 
+/** Transport of a connection, to hold it up or to send several messages at once. */
+export const socketOf = (client: Connection): net.Socket => (client as unknown as { _sock: net.Socket })._sock;
+
 export interface TestServer {
   port: number;
   /** Cuts every open connection without a goodbye, like a lost network. */
@@ -35,7 +38,7 @@ export interface TestServer {
 export async function startSshServer(options: {
   port?: number;
   hostKeys?: string[];
-  auth?: (ctx: AuthContext) => void;
+  auth?: (ctx: AuthContext, client: Connection) => void;
   session?: (session: Session) => void;
   onClient?: (client: Connection) => void;
 }): Promise<TestServer> {
@@ -45,7 +48,7 @@ export async function startSshServer(options: {
     client.on('close', () => clients.delete(client));
     client.on('error', () => {});
     client.on('authentication', (ctx) => {
-      if (options.auth) options.auth(ctx);
+      if (options.auth) options.auth(ctx, client);
       else if (ctx.method === 'password' && ctx.password === TEST_PASSWORD) ctx.accept();
       else ctx.reject(['password']);
     });
@@ -54,7 +57,7 @@ export async function startSshServer(options: {
   });
   await new Promise<void>((resolve) => server.listen(options.port ?? 0, '127.0.0.1', resolve));
   const dropConnections = () => {
-    for (const client of clients) (client as unknown as { _sock: { destroy(): void } })._sock.destroy();
+    for (const client of clients) socketOf(client).destroy();
   };
   return {
     port: (server.address() as AddressInfo).port,
@@ -64,6 +67,79 @@ export async function startSshServer(options: {
       server.close();
     },
   };
+}
+
+export interface LoginStep {
+  prompt: string;
+  answer: string;
+  echo?: boolean;
+  name?: string;
+  instructions?: string;
+}
+
+/**
+ * Login with a second factor like OpenSSH with PAM: every step is a request of its own, and only the end
+ * tells whether all answers were right. `first` has to succeed before (AuthenticationMethods).
+ */
+export function secondFactor(options: {
+  steps: LoginStep[];
+  first?: { method: 'password' | 'publickey'; accepts: (ctx: AuthContext) => boolean };
+  /** Like MaxAuthTries: the server hangs up after this many failed attempts. */
+  maxTries?: number;
+}): {
+  auth: (ctx: AuthContext, client: Connection) => void;
+  /** Methods the client has tried, in order. */
+  attempts: string[];
+  /** Answers to the steps, one entry per keyboard-interactive attempt. */
+  answers: string[][];
+} {
+  const { steps, first, maxTries = 6 } = options;
+  const attempts: string[] = [];
+  const answers: string[][] = [];
+  const state = new WeakMap<Connection, { passedFirst: boolean; failures: number }>();
+  const auth = (ctx: AuthContext, client: Connection): void => {
+    const login = state.get(client) ?? { passedFirst: !first, failures: 0 };
+    state.set(client, login);
+    const left = (): string[] => [login.passedFirst || !first ? 'keyboard-interactive' : first.method];
+    const fail = (): void => {
+      login.failures += 1;
+      if (login.failures >= maxTries) client.end();
+      else ctx.reject(left() as never);
+    };
+    // A key is first offered without a signature; that is no attempt of its own.
+    if (ctx.method === 'publickey' && !ctx.signature && first?.method === 'publickey' && !login.passedFirst && first.accepts(ctx)) {
+      ctx.accept();
+      return;
+    }
+    attempts.push(ctx.method);
+    if (ctx.method === 'none') {
+      ctx.reject(left() as never);
+      return;
+    }
+    if (!login.passedFirst && first) {
+      if (ctx.method !== first.method || !first.accepts(ctx)) return fail();
+      login.passedFirst = true;
+      ctx.reject(left() as never, true);
+      return;
+    }
+    if (ctx.method !== 'keyboard-interactive') return fail();
+    const given: string[] = [];
+    answers.push(given);
+    const ask = (index: number): void => {
+      const step = steps[index];
+      if (!step) {
+        if (steps.every(({ answer }, position) => given[position] === answer)) ctx.accept();
+        else fail();
+        return;
+      }
+      ctx.prompt([{ prompt: step.prompt, echo: step.echo ?? false }], step.name ?? '', step.instructions ?? '', (replies) => {
+        given.push(...replies);
+        ask(index + 1);
+      });
+    };
+    ask(0);
+  };
+  return { auth, attempts, answers };
 }
 
 /** SFTP subsystem backed by the real sftp-server, started in `cwd`. */

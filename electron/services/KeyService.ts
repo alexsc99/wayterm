@@ -2,11 +2,39 @@ import fs from 'fs';
 import path from 'path';
 import os from 'os';
 import crypto from 'crypto';
-import { execFile } from 'child_process';
-import { promisify } from 'util';
+import { spawn } from 'child_process';
+import { utils } from 'ssh2';
 import { SSHKeyFile } from '../../src/types';
 
-const execFileAsync = promisify(execFile);
+/** The passphrase goes through stdin, because other programs can read the arguments of a process. */
+function runKeygen(args: string[], passphrase: string): Promise<void> {
+  const child = spawn('ssh-keygen', args, {
+    // Detached it has no terminal to ask in, and it must not start a program for that either.
+    detached: true,
+    env: { ...process.env, SSH_ASKPASS_REQUIRE: 'never' },
+    stdio: ['pipe', 'ignore', 'pipe']
+  });
+  let messages = '';
+  child.stderr.setEncoding('utf8').on('data', (text: string) => { messages += text; });
+  // It may end without reading, then the exit code says so.
+  child.stdin.on('error', () => {});
+  child.stdin.end(`${passphrase}\n${passphrase}\n`);
+  return new Promise((resolve, reject) => {
+    child.once('error', reject);
+    child.once('close', (code, signal) => {
+      const reason = messages.replace(/^.*passphrase again: /s, '').trim();
+      if (code === 0) resolve();
+      else reject(new Error(reason || `ssh-keygen wurde beendet (${code ?? signal})`));
+    });
+  });
+}
+
+/** Whether the key file opens with this passphrase and, unless it is empty, not without it. */
+function isProtectedBy(keyPath: string, passphrase: string): boolean {
+  const content = fs.readFileSync(keyPath);
+  const isOpen = !(utils.parseKey(content) instanceof Error);
+  return passphrase ? !isOpen && !(utils.parseKey(content, passphrase) instanceof Error) : isOpen;
+}
 
 export class KeyService {
   private static getSshDir(): string {
@@ -202,8 +230,9 @@ export class KeyService {
     const keyPath = path.join(sshDir, safeName);
     const pubPath = `${keyPath}.pub`;
 
-    if (fs.existsSync(keyPath)) {
-      throw new Error(`Eine Schlüsseldatei mit dem Namen "${safeName}" existiert bereits in ~/.ssh!`);
+    const existing = [keyPath, pubPath].find((candidate) => fs.existsSync(candidate));
+    if (existing) {
+      throw new Error(`Eine Schlüsseldatei mit dem Namen "${path.basename(existing)}" existiert bereits in ~/.ssh!`);
     }
 
     const comment = options.comment?.trim() || `${options.name}@wayterm`;
@@ -216,9 +245,32 @@ export class KeyService {
     } else {
       args.push('-t', 'rsa', '-b', '4096');
     }
-    args.push('-C', comment, '-N', passphrase, '-f', keyPath);
+    args.push('-C', comment);
 
-    await execFileAsync('ssh-keygen', args);
+    // Without a proper answer ssh-keygen makes a key without a passphrase and still reports success. And if the file
+    // exists, it takes the passphrase as the answer to whether it may overwrite it. So it works in a folder of its own,
+    // which the system tidies up if the app ends in the meantime.
+    const draftDir = fs.mkdtempSync(path.join(os.tmpdir(), 'wayterm-'));
+    try {
+      const draftPath = path.join(draftDir, 'key');
+      await runKeygen([...args, '-f', draftPath], passphrase);
+      if (!isProtectedBy(draftPath, passphrase)) {
+        throw new Error('ssh-keygen hat die Passphrase nicht richtig übernommen, vielleicht ist sie zu lang. Es wurde kein Schlüssel angelegt.');
+      }
+      let isPlaced = false;
+      try {
+        fs.copyFileSync(draftPath, keyPath, fs.constants.COPYFILE_EXCL);
+        isPlaced = true;
+        fs.copyFileSync(`${draftPath}.pub`, pubPath, fs.constants.COPYFILE_EXCL);
+      } catch (error) {
+        // Half a key would only block the name.
+        if (isPlaced) fs.rmSync(keyPath);
+        const [reason] = (error as Error).message.split(', copyfile');
+        throw new Error(`Der Schlüssel lässt sich nicht in ~/.ssh speichern (${reason}).`);
+      }
+    } finally {
+      fs.rmSync(draftDir, { recursive: true, force: true });
+    }
 
     // Ensure strict permissions
     try {

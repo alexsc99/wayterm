@@ -4,10 +4,11 @@ Kopie von [apple/swift-nio-ssh](https://github.com/apple/swift-nio-ssh) 0.15.5 (
 
 ## Warum eine Kopie
 
-Dem Original fehlen zwei Dinge, die Wayterm braucht. Von außen nachrüsten lassen sie sich nicht, weil Schlüsseltypen und Anmeldeverfahren dort nicht erweiterbar sind.
+Dem Original fehlen drei Dinge, die Wayterm braucht. Von außen nachrüsten lassen sie sich nicht, weil Schlüsseltypen und Anmeldeverfahren dort nicht erweiterbar sind.
 
 - **RSA-Schlüssel** für Anmeldung und Host-Keys: nur `rsa-sha2-256` und `rsa-sha2-512`, 1024 bis 16384 Bit, über Apples Security-Framework. SHA-1 (`ssh-rsa` als Signaturverfahren) ist absichtlich nicht dabei.
-- **`keyboard-interactive`** (RFC 4256): So fragen viele Server mit PAM das Passwort ab. Höchstens 16 Fragen pro Runde und 8 Runden pro Versuch.
+- **`keyboard-interactive`** (RFC 4256): So fragen viele Server mit PAM das Passwort und Einmalcodes ab. Die Fragen, höchstens 16 pro Runde, gehen an `NIOSSHClientUserAuthenticationDelegate.respond(to:responsePromise:)`. Die Antwort darf beliebig spät kommen, das Zeitlimit für die Anmeldung setzt Wayterm.
+- **Mehrere Verfahren nacheinander** (zum Beispiel Schlüssel und Einmalcode): `nextAuthenticationType` erfährt mit `partialSuccess`, ob das letzte Verfahren angenommen wurde und der Server noch eines verlangt.
 
 ## Geänderte Dateien
 
@@ -15,8 +16,9 @@ Neu: `Keys And Signatures/NIOSSHRSA.swift`. Geändert, jeweils unter `Sources/NI
 
 - `Keys And Signatures/`: `NIOSSHPrivateKey`, `NIOSSHPublicKey`, `NIOSSHSignature`, `NIOSSHCertifiedPublicKey`
 - `Key Exchange/SSHKeyExchangeStateMachine`
-- `User Authentication/`: `UserAuthSignablePayload`, `UserAuthenticationMethod`, `UserAuthenticationStateMachine`
+- `User Authentication/`: `ClientUserAuthenticationDelegate`, `SimplePasswordDelegate`, `UserAuthSignablePayload`, `UserAuthenticationMethod`, `UserAuthenticationStateMachine`
 - `Connection State Machine/`: `SSHConnectionStateMachine`, `Operations/AcceptsUserAuthMessages`
+- `Child Channels/SSHChildChannel` (schließt einen Kanal nicht zweimal, wenn die Gegenseite ihn im selben Moment schließt; hinter Jump-Hosts kam sonst statt der Ursache ein Protokollfehler an)
 - `SSHMessages`
 
 `Package.swift` ist neu geschrieben und enthält nur dieses eine Modul.

@@ -28,7 +28,7 @@ final class FileBrowser {
     @ObservationIgnored private let connector: HostConnector
     @ObservationIgnored private let shared: SSHConnection?
     @ObservationIgnored private let startPath: String?
-    @ObservationIgnored private var own: SSHConnection?
+    @ObservationIgnored private var connection: SSHConnection?
     @ObservationIgnored private var sftp: SFTPClient?
     @ObservationIgnored private var home = "/"
     @ObservationIgnored private var transferTask: Task<Void, Never>?
@@ -48,28 +48,43 @@ final class FileBrowser {
         isLoading = true
         defer { isLoading = false }
         do {
-            if let shared, let client = try? await shared.openSFTP() {
-                sftp = client
-            } else {
-                let connection = try await connector.connect()
-                own = connection
-                sftp = try await connection.openSFTP()
-            }
-            home = try await sftp!.realPath(".")
+            let sftp = try await openSFTP()
+            self.sftp = sftp
+            // `stop` may have come before there was anything to close.
+            try Task.checkCancellation()
+            home = try await sftp.realPath(".")
             if let startPath, await load(startPath, reportsErrors: false) { return }
             await load(home)
-        } catch is CancellationError {
-            connectionError = "Die Verbindung wurde abgebrochen."
         } catch {
-            connectionError = error.localizedDescription
+            disconnect()
+            connectionError = error is CancellationError ? "Die Verbindung wurde abgebrochen." : error.localizedDescription
         }
+    }
+
+    private func openSFTP() async throws -> SFTPClient {
+        if let shared = shared?.share() {
+            connection = shared
+            do {
+                return try await shared.openSFTP()
+            } catch where !shared.isActive || error as? SSHError == .noChannel {
+                // Only then another login helps, for which the user may be needed again.
+                shared.close()
+            }
+        }
+        let own = try await connector.connect()
+        connection = own
+        return try await own.openSFTP()
     }
 
     func stop() {
         transferTask?.cancel()
-        sftp?.close()
-        own?.close()
+        disconnect()
         try? FileManager.default.removeItem(at: downloads)
+    }
+
+    private func disconnect() {
+        sftp?.close()
+        connection?.close()
     }
 
     func open(_ input: String) async {
@@ -181,6 +196,7 @@ struct FilesScreen: View {
     @State private var renamed: RemoteFile?
     @State private var deleted: RemoteFile?
     @State private var name = ""
+    @State private var attempt = 0
     @Environment(\.dismiss) private var dismiss
 
     var body: some View {
@@ -210,7 +226,7 @@ struct FilesScreen: View {
                 }
             }
         }
-        .task { await browser.start() }
+        .task(id: attempt) { await browser.start() }
         .onDisappear { browser.stop() }
         .onChange(of: browser.path) { pathInput = browser.path }
         .quickLookPreview($browser.preview)
@@ -266,7 +282,7 @@ struct FilesScreen: View {
                 } description: {
                     Text(error)
                 } actions: {
-                    Button("Erneut versuchen") { Task { await browser.start() } }.buttonStyle(.borderedProminent)
+                    Button("Erneut versuchen") { attempt += 1 }.buttonStyle(.borderedProminent)
                 }
             } else if browser.isLoading && browser.files.isEmpty {
                 ProgressView()

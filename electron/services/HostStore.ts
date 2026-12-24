@@ -4,6 +4,7 @@ import os from 'os';
 import crypto from 'crypto';
 import { app, dialog, safeStorage } from 'electron';
 import { PortForward, PortForwardType, SSHConfigHost, SSHHost } from '../../src/types';
+import { UNSAFE_VALUE } from './proxyCommand';
 
 const FORWARD_TYPES: readonly PortForwardType[] = ['local', 'remote', 'dynamic'];
 
@@ -128,6 +129,7 @@ export class HostStore {
     const decryptedPassword = password;
     const decryptedPassphrase = passphrase;
     const jumpHostId = typeof raw.jumpHostId === 'string' ? raw.jumpHostId.trim() : '';
+    const proxyCommand = typeof raw.proxyCommand === 'string' ? raw.proxyCommand.trim() : '';
     const portForwards = sanitizePortForwards(raw.portForwards);
 
     return {
@@ -142,6 +144,7 @@ export class HostStore {
       ...(typeof raw.keyPath === 'string' && raw.keyPath.trim() ? { keyPath: raw.keyPath.trim() } : {}),
       ...(typeof raw.passphrase === 'string' && raw.passphrase.length > 0 && decryptedPassphrase.length > 0 ? { passphrase: decryptedPassphrase } : {}),
       ...(jumpHostId && jumpHostId !== id ? { jumpHostId } : {}),
+      ...(proxyCommand && proxyCommand.toLowerCase() !== 'none' && !jumpHostId ? { proxyCommand } : {}),
       ...(raw.agentForwarding === true ? { agentForwarding: true } : {}),
       ...(raw.shellIntegration === true ? { shellIntegration: true } : {}),
       ...(portForwards.length > 0 ? { portForwards } : {}),
@@ -328,7 +331,8 @@ export class HostStore {
         username?: string;
         keyPath?: string;
         forwardAgent?: boolean;
-        proxy?: ProxySetting;
+        proxies: ProxySetting[];
+        proxyUseFdpass?: boolean;
         forwards: Omit<PortForward, 'id'>[];
       }
       interface ProxySetting {
@@ -475,7 +479,7 @@ export class HostStore {
         }
 
         // Top-level directives before the first Host block act as global defaults (Host *)
-        let currentBlock: ParsedConfigBlock | null = { patterns: ['*'], forwards: [] };
+        let currentBlock: ParsedConfigBlock | null = { patterns: ['*'], proxies: [], forwards: [] };
         blocks.push(currentBlock);
 
         const lines = content.split(/\r?\n/);
@@ -506,7 +510,7 @@ export class HostStore {
 
           if (key === 'host') {
             const patterns = parseTokens(value);
-            currentBlock = patterns.length > 0 ? { patterns, forwards: [] } : null;
+            currentBlock = patterns.length > 0 ? { patterns, proxies: [], forwards: [] } : null;
             if (currentBlock) {
               blocks.push(currentBlock);
             }
@@ -533,11 +537,14 @@ export class HostStore {
               }
             } else if (key === 'forwardagent') {
               if (currentBlock.forwardAgent === undefined) currentBlock.forwardAgent = value.toLowerCase() === 'yes';
-            } else if (key === 'proxyjump' || key === 'proxycommand') {
-              // The two compete, the first one wins.
-              if (value && currentBlock.proxy === undefined) {
-                currentBlock.proxy = { directive: key === 'proxyjump' ? 'ProxyJump' : 'ProxyCommand', value };
-              }
+            } else if (key === 'proxyjump') {
+              if (value) currentBlock.proxies.push({ directive: 'ProxyJump', value });
+            } else if (key === 'proxycommand') {
+              // The rest of the line belongs to the shell, including quotes and `#`.
+              const command = rawLine.trim().slice(match[1].length).replace(/^[\s=]+/, '');
+              currentBlock.proxies.push({ directive: 'ProxyCommand', value: command });
+            } else if (key === 'proxyusefdpass') {
+              if (currentBlock.proxyUseFdpass === undefined) currentBlock.proxyUseFdpass = value.toLowerCase() === 'yes';
             } else if (key === 'localforward' || key === 'remoteforward' || key === 'dynamicforward') {
               // Forwards accumulate across all matching blocks, like OpenSSH.
               const type: PortForwardType = key === 'localforward' ? 'local' : key === 'remoteforward' ? 'remote' : 'dynamic';
@@ -591,41 +598,33 @@ export class HostStore {
         return true;
       };
 
+      /** The first setting wins, `none` included; only `ProxyJump none` still lets a ProxyCommand through. */
+      const effectiveProxy = (settings: ProxySetting[]): ProxySetting | undefined => {
+        const isNone = (setting: ProxySetting): boolean => setting.value.toLowerCase() === 'none';
+        const isSkipped = settings[0]?.directive === 'ProxyJump' && isNone(settings[0]);
+        const winner = isSkipped ? settings.find((setting) => setting.directive === 'ProxyCommand') : settings[0];
+        return winner && !isNone(winner) ? winner : undefined;
+      };
+
       const localUsername = os.userInfo().username;
-      const readEntry = (label: string): SSHConfigHost & { proxy?: ProxySetting } => {
-        let hostname: string | undefined;
-        let port: number | undefined;
-        let username: string | undefined;
-        let keyPath: string | undefined;
-        let forwardAgent: boolean | undefined;
-        let proxy: ProxySetting | undefined;
-        const forwardBlocks = new Set<ParsedConfigBlock>();
+      const readEntry = (label: string): SSHConfigHost & { proxyJump?: string } => {
+        const specific = blocks.filter((block) => matchesSpecificBlock(label, block.patterns));
+        // The first value wins; `Host *` only fills the gaps, wherever it stands.
+        const matching = [...new Set([...specific, ...blocks.filter((block) => matchesGlobalWildcardBlock(label, block.patterns))])];
+        const hostname = specific.find((block) => block.hostname !== undefined)?.hostname;
+        const port = matching.find((block) => block.port !== undefined)?.port;
+        const username = matching.find((block) => block.username !== undefined)?.username;
+        const keyPath = matching.find((block) => block.keyPath !== undefined)?.keyPath;
+        const forwardAgent = matching.find((block) => block.forwardAgent !== undefined)?.forwardAgent;
+        const proxyUseFdpass = matching.find((block) => block.proxyUseFdpass !== undefined)?.proxyUseFdpass;
 
-        // 1. Apply specific & wildcard (non-'*') blocks using OpenSSH first-match-wins semantics
-        for (const block of blocks) {
-          if (!matchesSpecificBlock(label, block.patterns)) continue;
-          if (hostname === undefined && block.hostname !== undefined) hostname = block.hostname;
-          if (port === undefined && block.port !== undefined) port = block.port;
-          if (username === undefined && block.username !== undefined) username = block.username;
-          if (keyPath === undefined && block.keyPath !== undefined) keyPath = block.keyPath;
-          if (forwardAgent === undefined && block.forwardAgent !== undefined) forwardAgent = block.forwardAgent;
-          if (proxy === undefined && block.proxy !== undefined) proxy = block.proxy;
-          forwardBlocks.add(block);
-        }
-
-        // 2. Apply Host * global fallback defaults (first-match-wins across Host * blocks)
-        for (const block of blocks) {
-          if (!matchesGlobalWildcardBlock(label, block.patterns)) continue;
-          if (port === undefined && block.port !== undefined) port = block.port;
-          if (username === undefined && block.username !== undefined) username = block.username;
-          if (keyPath === undefined && block.keyPath !== undefined) keyPath = block.keyPath;
-          if (forwardAgent === undefined && block.forwardAgent !== undefined) forwardAgent = block.forwardAgent;
-          if (proxy === undefined && block.proxy !== undefined) proxy = block.proxy;
-          forwardBlocks.add(block);
-        }
-
-        const targetHost = (hostname ? hostname.replace(/%h/g, label) : label).trim() || label;
-        const portForwards = [...forwardBlocks].flatMap((block) => block.forwards).map((forward) => ({ ...forward, id: newId() }));
+        const targetHost = (hostname ? hostname.replace(/%([%h])/g, (_token, key) => (key === 'h' ? label : '%')) : label).trim() || label;
+        const proxy = effectiveProxy(matching.flatMap((block) => block.proxies));
+        const command = proxy?.directive === 'ProxyCommand' ? proxy.value : undefined;
+        // Only here the alias is known, the other tokens are replaced when connecting.
+        const proxyCommand = command?.replace(/%(.)/g, (token, key) => (key === 'n' ? label : token));
+        const isAliasUnsafe = UNSAFE_VALUE.test(label) && proxyCommand !== command;
+        const portForwards = matching.flatMap((block) => block.forwards).map((forward) => ({ ...forward, id: newId() }));
         return {
           host: {
             id: newId(),
@@ -638,8 +637,10 @@ export class HostStore {
             ...(keyPath ? { keyPath } : {}),
             ...(forwardAgent ? { agentForwarding: true } : {}),
             ...(portForwards.length > 0 ? { portForwards } : {}),
+            ...(proxyCommand && !proxyUseFdpass && !isAliasUnsafe ? { proxyCommand } : {}),
           },
-          proxy,
+          proxyJump: proxy?.directive === 'ProxyJump' ? proxy.value : undefined,
+          unsupportedProxy: command && (proxyUseFdpass || isAliasUnsafe) ? `ProxyCommand ${command}${proxyUseFdpass ? ' (ProxyUseFdpass)' : ''}` : undefined,
         };
       };
       type ConfigEntry = ReturnType<typeof readEntry>;
@@ -675,8 +676,8 @@ export class HostStore {
         const existing = entries.get(label);
         if (existing) return existing;
         const entry: ConfigEntry = {
-          host: { ...host, id: newId(), label, jumpHostId: via?.host.id },
-          proxy: via ? undefined : base.proxy,
+          host: { ...host, id: newId(), label, jumpHostId: via?.host.id, proxyCommand: via ? undefined : host.proxyCommand },
+          ...(via ? {} : { proxyJump: base.proxyJump, unsupportedProxy: base.unsupportedProxy }),
         };
         entries.set(label, entry);
         linkJumpHosts(entry);
@@ -688,14 +689,13 @@ export class HostStore {
       const linkJumpHosts = (entry: ConfigEntry): void => {
         if (linked.has(entry)) return;
         linked.add(entry);
-        if (!entry.proxy || entry.proxy.value.toLowerCase() === 'none') return;
-        const { directive, value } = entry.proxy;
+        if (!entry.proxyJump) return;
         let via: ConfigEntry | null = null;
-        for (const hop of directive === 'ProxyJump' ? value.split(',') : []) {
+        for (const hop of entry.proxyJump.split(',')) {
           via = jumpEntry(hop.trim(), via);
           if (!via) break;
         }
-        if (!via) entry.unsupportedProxy = `${directive} ${value}`;
+        if (!via) entry.unsupportedProxy = `ProxyJump ${entry.proxyJump}`;
         else if (!leadsTo(via, entry)) entry.host.jumpHostId = via.host.id;
       };
       for (const entry of [...entries.values()]) linkJumpHosts(entry);

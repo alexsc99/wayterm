@@ -50,7 +50,9 @@ struct HostsScreen: View {
             }
         }
         .sheet(item: $edited) { HostEditor(store: model.store, host: $0) }
-        .sheet(item: $model.filesHost) { FilesScreen(browser: FileBrowser(connector: model.connector(for: $0))) }
+        .sheet(item: $model.filesHost) {
+            FilesScreen(browser: FileBrowser(connector: model.connector(for: $0), sharing: model.sharedConnection(to: $0)))
+        }
         .fileImporter(isPresented: $importsHosts, allowedContentTypes: [.json]) { result in
             do {
                 let (added, skipped) = try model.store.importDesktopHosts(try result.get().readSecurely())

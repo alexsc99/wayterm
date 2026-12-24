@@ -111,11 +111,11 @@ extension AcceptsUserAuthMessages {
         }
     }
 
-    mutating func receiveUserAuthInfoRequest(
+    func receiveUserAuthInfoRequest(
         _ message: SSHMessage.UserAuthInfoRequestMessage
     ) throws -> SSHConnectionStateMachine.StateMachineInboundProcessResult {
         let response = try self.userAuthStateMachine.receiveUserAuthInfoRequest(message)
-        return .emitMessage(SSHMultiMessage(.userAuthInfoResponse(response)))
+        return .possibleFutureMessage(response.map { SSHMultiMessage(.userAuthInfoResponse($0)) })
     }
 
     mutating func receiveUserAuthBanner(

@@ -1,8 +1,11 @@
 import { SFTPWrapper } from 'ssh2';
 import crypto from 'crypto';
+import { setMaxListeners } from 'events';
 import { SSHHost } from '../../../src/types';
-import { HostKeyVerifier } from '../HostKeyVerifier';
-import { connectSsh, HostResolver } from '../SshConnection';
+import { splitServerText, withServerText } from '../../../src/utils/credentials';
+import { plain } from '../serverText';
+import { abortable, isRefusedChannel, withRefusal } from '../SshConnection';
+import { SshLinks } from '../SshLinks';
 import { ActiveTransferControl, PoolEntry } from './types';
 import {
   getErrorMessage,
@@ -10,95 +13,85 @@ import {
   isSocketDestroyed,
   isSubsystemUnavailableError,
 } from './connectionErrors';
+import { TRANSFER_CANCELLED } from '../../../src/utils/transferNotice';
+
+/** The disk has this long to finish what a cancelled download has received. */
+const DOWNLOAD_END_MS = 1000;
+
+const NOT_ALLOWED = 'Der Server erlaubt keine Dateiübertragung.';
+
+/** ssh2 and servers explain themselves in English, and words of a server must not pass for ours. */
+function explain(error: Error & { code?: unknown }): Error {
+  if (error.message === 'Unable to exec') return new Error(NOT_ALLOWED);
+  if (isRefusedChannel(error)) return new Error(withRefusal('Der Server lässt im Moment keine weitere Sitzung zu.', error));
+  // A number is the status of SFTP.
+  return typeof error.code === 'number' ? new Error(withServerText('Der Server hat das abgelehnt.', plain(error.message))) : error;
+}
+
+/** A connection that is being made, and how many requests need it. */
+interface Attempt {
+  entry: Promise<PoolEntry>;
+  waiting: number;
+  controller: AbortController;
+}
+
+/** Settles with `promise`, or as soon as the user cancels. */
+function untilCancelled<T>(control: ActiveTransferControl | undefined, promise: Promise<T>): Promise<T> {
+  if (!control) return promise;
+  const { abortCallbacks } = control;
+  return new Promise<T>((resolve, reject) => {
+    const onCancel = (): void => reject(new Error(TRANSFER_CANCELLED));
+    abortCallbacks.push(onCancel);
+    promise.then(resolve, reject).finally(() => abortCallbacks.splice(abortCallbacks.indexOf(onCancel), 1));
+  });
+}
 
 /**
- * Pooled SSH connections keyed by host + credentials, with idle eviction,
+ * Pooled SSH connections keyed by login + secrets, with idle eviction,
  * SFTP-subsystem detection (falls back to 'scp' mode) and one reconnect retry.
  */
 export class ConnectionPool {
-  constructor(
-    private readonly hostKeyVerifier: HostKeyVerifier,
-    private readonly resolveHosts: HostResolver,
-  ) {}
+  constructor(private readonly links: SshLinks) {}
 
   private static readonly IDLE_TIMEOUT_MS = 60000;
   private pool = new Map<string, PoolEntry>();
-  private connecting = new Map<string, Promise<PoolEntry>>();
+  private connecting = new Map<string, Attempt>();
   private hostProtocolModes = new Map<string, 'sftp' | 'scp'>();
-  // Bumped by invalidate(); connections started under an older generation are discarded.
-  private generation = 0;
+  private readonly salt = crypto.randomBytes(32);
 
+  /** Other secrets need a connection of their own. With the salt their hash reveals nothing. */
   private getPoolKey(host: SSHHost): string {
-    const port = host.port || 22;
-    const keyPath = host.keyPath || '';
-    const authType = host.authType || 'password';
-    const credHash = crypto
-      .createHash('sha256')
-      .update(`${host.password || ''}:${host.passphrase || ''}`)
-      .digest('hex')
-      .slice(0, 12);
-    return `${host.id || ''}:${host.username}@${host.hostname}:${port}:${authType}:${keyPath}:${credHash}:${host.jumpHostId || ''}`;
+    const { password, passphrase, jumpSecrets } = host;
+    const secrets = crypto.createHmac('sha256', this.salt).update(JSON.stringify([password, passphrase, jumpSecrets]));
+    return `${this.links.identity(host)}:${secrets.digest('hex')}`;
   }
 
   public setHostProtocolMode(host: SSHHost, mode: 'sftp' | 'scp'): void {
-    const poolKey = this.getPoolKey(host);
-    const endpointKey = `${host.username}@${host.hostname}:${host.port || 22}`;
-    this.hostProtocolModes.set(poolKey, mode);
-    this.hostProtocolModes.set(endpointKey, mode);
-    if (host.id) {
-      this.hostProtocolModes.set(host.id, mode);
-    }
+    this.hostProtocolModes.set(this.links.identity(host), mode);
   }
 
   public getHostProtocolMode(host: SSHHost): 'sftp' | 'scp' {
-    if (!host) return 'sftp';
-    const poolKey = this.getPoolKey(host);
-    const existing = this.pool.get(poolKey);
-    if (existing && !existing.isClosed) {
-      return existing.mode;
-    }
-    const byPoolKey = this.hostProtocolModes.get(poolKey);
-    if (byPoolKey) return byPoolKey;
-    if (host.id) {
-      const byId = this.hostProtocolModes.get(host.id);
-      if (byId) return byId;
-    }
-    const endpointKey = `${host.username}@${host.hostname}:${host.port || 22}`;
-    return this.hostProtocolModes.get(endpointKey) || 'sftp';
+    return this.hostProtocolModes.get(this.links.identity(host)) ?? 'sftp';
   }
 
-  public evict(key: string, entry: PoolEntry, graceful: boolean = true): void {
-    if (entry.isClosed) {
+  /** Ends everything that runs on the entry. Others on the same connection, like a terminal, go on. */
+  public evict(entry: PoolEntry): void {
+    if (entry.closed.signal.aborted) {
       return;
     }
-    entry.isClosed = true;
 
     if (entry.idleTimer) {
       clearTimeout(entry.idleTimer);
       entry.idleTimer = null;
     }
 
-    if (this.pool.get(key) === entry) {
-      this.pool.delete(key);
+    if (this.pool.get(entry.key) === entry) {
+      this.pool.delete(entry.key);
     }
 
-    if (entry.sftp) {
-      try {
-        entry.sftp.end();
-      } catch {
-        // ignore
-      }
-    }
-
-    try {
-      if (graceful) {
-        entry.client.end();
-      } else {
-        entry.client.destroy();
-      }
-    } catch {
-      // ignore
-    }
+    entry.sftp?.end();
+    entry.link.close();
+    entry.closed.abort(new Error('Die Verbindung wurde getrennt.'));
   }
 
   private resetIdleTimer(entry: PoolEntry): void {
@@ -107,12 +100,12 @@ export class ConnectionPool {
       entry.idleTimer = null;
     }
 
-    if (entry.isClosed || entry.activeOperations > 0) {
+    if (entry.closed.signal.aborted || entry.activeOperations > 0) {
       return;
     }
 
     entry.idleTimer = setTimeout(() => {
-      this.evict(entry.key, entry, true);
+      this.evict(entry);
     }, ConnectionPool.IDLE_TIMEOUT_MS);
 
     if (entry.idleTimer.unref) {
@@ -120,133 +113,66 @@ export class ConnectionPool {
     }
   }
 
-  private createConnection(key: string, host: SSHHost): Promise<PoolEntry> {
-    const startGeneration = this.generation;
-
-    return connectSsh(host, {
-      hostKeyVerifier: this.hostKeyVerifier,
-      resolveHosts: this.resolveHosts,
-      isActive: () => startGeneration === this.generation,
-    }).then((link) => new Promise<PoolEntry>((resolve, reject) => {
-      const { client } = link;
-      let settled = false;
-
-      const fail = (err: Error) => {
-        if (settled) return;
-        settled = true;
-        link.close();
-        reject(err);
-      };
-
-      const onInitialError = (err: unknown) => {
-        fail(new Error(getErrorMessage(err) || 'Unbekannter SSH/SFTP-Fehler'));
-      };
-
-      const onInitialClose = () => {
-        fail(new Error('SSH-Verbindung unerwartet geschlossen vor Authentifizierung.'));
-      };
-
-      const onInitialEnd = () => {
-        fail(new Error('SSH-Verbindung beendet vor Authentifizierung.'));
-      };
-
-      client.once('error', onInitialError);
-      client.once('close', onInitialClose);
-      client.once('end', onInitialEnd);
-
-      const finalizeEntry = (sftp: SFTPWrapper | null, mode: 'sftp' | 'scp') => {
-        if (settled) return;
-        if (startGeneration !== this.generation) {
-          settled = true;
-          try {
-            sftp?.end();
-          } catch {
-            // ignore
-          }
-          link.close();
-          reject(new Error('SFTP-Verbindung wurde während des Aufbaus geschlossen.'));
-          return;
-        }
-
-        settled = true;
-        this.setHostProtocolMode(host, mode);
-
-        const entry: PoolEntry = {
-          key,
-          client,
-          sftp,
-          mode,
-          idleTimer: null,
-          activeOperations: 0,
-          isClosed: false,
-        };
-
-        client.removeListener('error', onInitialError);
-        client.removeListener('close', onInitialClose);
-        client.removeListener('end', onInitialEnd);
-
-        client.on('error', (clientErr: unknown) => {
-          console.warn(`[SFTP] Client error for ${key}:`, getErrorMessage(clientErr));
-          this.evict(key, entry, false);
+  private async createConnection(key: string, host: SSHHost, automatic: boolean, signal: AbortSignal): Promise<PoolEntry> {
+    const { link, session: sftp } = await this.links.openSession<SFTPWrapper | null>(
+      host,
+      { automatic, signal },
+      (client, done) => {
+        // The channel of a refused request stays open, and servers limit those.
+        if (this.getHostProtocolMode(host) === 'scp') return done(undefined, null);
+        client.sftp((err, channel) => {
+          if (!isSubsystemUnavailableError(err)) return done(err, channel);
+          console.warn(
+            `[SFTP] SFTP subsystem unavailable for ${host.hostname}, falling back to SCP/SSH-Exec mode.`
+          );
+          this.setHostProtocolMode(host, 'scp');
+          done(undefined, null);
         });
-
-        client.on('close', () => {
-          this.evict(key, entry, false);
-        });
-
-        client.on('end', () => {
-          this.evict(key, entry, false);
-        });
-
-        if (sftp) {
-          sftp.on('error', (sftpErr: unknown) => {
-            console.warn(`[SFTP] SFTP session error for ${key}:`, getErrorMessage(sftpErr));
-            this.evict(key, entry, false);
-          });
-
-          sftp.on('close', () => {
-            this.evict(key, entry, false);
-          });
-
-          sftp.on('end', () => {
-            this.evict(key, entry, false);
-          });
-        }
-
-        this.pool.set(key, entry);
-        resolve(entry);
-      };
-
-      if (startGeneration !== this.generation) {
-        return fail(new Error('SFTP-Verbindung wurde während des Aufbaus geschlossen.'));
       }
-
-      client.sftp((err, sftp) => {
-        if (err) {
-          if (isSubsystemUnavailableError(err) && !isSocketDestroyed(client)) {
-            console.warn(
-              `[SFTP] SFTP subsystem unavailable for ${host.hostname}, falling back to SCP/SSH-Exec mode.`
-            );
-            finalizeEntry(null, 'scp');
-            return;
-          }
-          return fail(new Error(getErrorMessage(err) || 'SFTP-Subsystem konnte nicht gestartet werden'));
-        }
-
-        finalizeEntry(sftp, 'sftp');
-      });
-    })).finally(() => {
-      this.connecting.delete(key);
+    ).catch((error: Error) => {
+      if (!isRefusedChannel(error)) throw error;
+      throw new Error(withServerText(NOT_ALLOWED, splitServerText(error.message).serverText ?? ''));
     });
+
+    const entry: PoolEntry = {
+      key,
+      hostId: host.id,
+      link,
+      client: link.client,
+      sftp,
+      mode: sftp ? 'sftp' : 'scp',
+      idleTimer: null,
+      activeOperations: 0,
+      closed: new AbortController(),
+    };
+    // Every operation that is under way listens to it.
+    setMaxListeners(0, entry.closed.signal);
+    this.pool.set(key, entry);
+
+    if (sftp) {
+      sftp.on('error', (err: unknown) => {
+        console.warn(`[SFTP] SFTP session error for ${host.hostname}:`, getErrorMessage(err));
+        this.evict(entry);
+      });
+      sftp.on('end', () => this.evict(entry));
+      sftp.on('close', () => {
+        this.evict(entry);
+        // A download that was just writing to the disk asks for more afterwards. ssh2 answers that only
+        // if it is told about the end once more; otherwise the local file would stay open.
+        setTimeout(() => (sftp as unknown as { push: (data: null) => void }).push(null), DOWNLOAD_END_MS);
+      });
+    }
+    link.onLost(() => this.evict(entry));
+    return entry;
   }
 
-  private async acquireConnection(host: SSHHost): Promise<PoolEntry> {
+  private async acquireConnection(host: SSHHost, automatic: boolean, control?: ActiveTransferControl): Promise<PoolEntry> {
     const key = this.getPoolKey(host);
 
     const existing = this.pool.get(key);
     if (existing) {
-      if (existing.isClosed || isConnectionError(null, existing)) {
-        this.evict(key, existing, false);
+      if (isSocketDestroyed(existing.client)) {
+        this.evict(existing);
       } else {
         if (existing.idleTimer) {
           clearTimeout(existing.idleTimer);
@@ -257,13 +183,27 @@ export class ConnectionPool {
       }
     }
 
-    let connectingPromise = this.connecting.get(key);
-    if (!connectingPromise) {
-      connectingPromise = this.createConnection(key, host);
-      this.connecting.set(key, connectingPromise);
+    // The user must not wait for an attempt that may not ask them.
+    const attemptKey = `${key}:${automatic}`;
+    let attempt = this.connecting.get(attemptKey);
+    if (!attempt) {
+      const controller = new AbortController();
+      attempt = { entry: this.createConnection(key, host, automatic, controller.signal), waiting: 0, controller };
+      this.connecting.set(attemptKey, attempt);
     }
 
-    const entry = await connectingPromise;
+    attempt.waiting++;
+    let entry: PoolEntry;
+    try {
+      entry = await untilCancelled(control, attempt.entry);
+    } finally {
+      attempt.waiting--;
+      if (attempt.waiting === 0) {
+        // A login that nobody needs any more must not ask the user.
+        attempt.controller.abort();
+        this.connecting.delete(attemptKey);
+      }
+    }
     if (entry.idleTimer) {
       clearTimeout(entry.idleTimer);
       entry.idleTimer = null;
@@ -274,7 +214,7 @@ export class ConnectionPool {
 
   private releaseConnection(entry: PoolEntry): void {
     entry.activeOperations = Math.max(0, entry.activeOperations - 1);
-    if (entry.activeOperations === 0 && !entry.isClosed) {
+    if (entry.activeOperations === 0 && !entry.closed.signal.aborted) {
       this.resetIdleTimer(entry);
     }
   }
@@ -286,28 +226,27 @@ export class ConnectionPool {
   public async withConnection<T>(
     host: SSHHost,
     operation: (entry: PoolEntry) => Promise<T>,
-    control?: ActiveTransferControl
+    { control, automatic = false }: { control?: ActiveTransferControl; automatic?: boolean } = {}
   ): Promise<T> {
     for (let attempt = 0; attempt < 2; attempt++) {
-      if (control?.cancelled) throw new Error('Übertragung abgebrochen');
-      const entry = await this.acquireConnection(host);
+      if (control?.cancelled) throw new Error(TRANSFER_CANCELLED);
+      // The second attempt may come long after the click that has started the operation.
+      const entry = await this.acquireConnection(host, automatic || attempt > 0, control);
       if (control?.cancelled) {
         this.releaseConnection(entry);
-        throw new Error('Übertragung abgebrochen');
-      }
-      if (entry.isClosed || isSocketDestroyed(entry.client)) {
-        this.evict(entry.key, entry, false);
-        this.releaseConnection(entry);
-        if (attempt === 0) continue;
-        throw new Error('SSH-Verbindung wurde vor Beginn der Operation geschlossen.');
+        throw new Error(TRANSFER_CANCELLED);
       }
 
       try {
-        const result = await operation(entry);
-        if (control?.cancelled) throw new Error('Übertragung abgebrochen');
+        // ssh2 never answers a request on a closed SFTP channel, so the operation cannot notice the end itself.
+        const result = await abortable<T>(entry.closed.signal, (resolve, reject) => {
+          operation(entry).then(resolve, reject);
+          return () => {};
+        });
+        if (control?.cancelled) throw new Error(TRANSFER_CANCELLED);
         return result;
       } catch (err: unknown) {
-        if (control?.cancelled) throw new Error('Übertragung abgebrochen');
+        if (control?.cancelled) throw new Error(TRANSFER_CANCELLED);
         if (isSubsystemUnavailableError(err) && !isSocketDestroyed(entry.client)) {
           entry.mode = 'scp';
           entry.sftp = null;
@@ -316,13 +255,13 @@ export class ConnectionPool {
             continue;
           }
         }
-        if (entry.isClosed || isConnectionError(err, entry)) {
-          this.evict(entry.key, entry, false);
+        if (isConnectionError(err, entry)) {
+          this.evict(entry);
           if (attempt === 0) {
             continue;
           }
         }
-        throw err;
+        throw explain(err as Error);
       } finally {
         this.releaseConnection(entry);
       }
@@ -330,16 +269,16 @@ export class ConnectionPool {
     throw new Error('SSH-Verbindungsoperation fehlgeschlagen.');
   }
 
-  /** Makes in-flight connection attempts reject instead of joining the pool. */
-  public invalidate(): void {
-    this.generation++;
+  /** Ends the connections that nobody uses at the moment, or only those to one host: others may need a new code. */
+  public closeIdle(hostId?: string): void {
+    for (const entry of this.pool.values()) {
+      if (entry.activeOperations === 0 && (hostId === undefined || entry.hostId === hostId)) this.evict(entry);
+    }
   }
 
-  public evictAll(): void {
-    for (const [key, entry] of this.pool.entries()) {
-      this.evict(key, entry, true);
-    }
-    this.pool.clear();
-    this.connecting.clear();
+  /** For the end of the app: nothing connects any more. */
+  public closeAll(): void {
+    for (const { controller } of this.connecting.values()) controller.abort();
+    for (const entry of this.pool.values()) this.evict(entry);
   }
 }

@@ -6,11 +6,16 @@ import {
   RemoteTextFile,
   LocalFileItem,
   TransferProgressEvent,
+  SCPTarget,
   SCPTransferOptions,
   SCPTransferResult,
   SerialPortInfo,
   SerialConfig,
-  PortForwardStatusEvent,
+  SSHConnectOptions,
+  SSHConnectResult,
+  LoginDialogState,
+  LoginReply,
+  TunnelState,
 } from './index';
 
 declare global {
@@ -54,15 +59,30 @@ declare global {
         host: SSHHost,
         cols: number,
         rows: number,
-        options?: { cwd?: string }
-      ) => Promise<boolean>;
+        options?: SSHConnectOptions
+      ) => Promise<SSHConnectResult>;
       writeSSH: (sessionId: string, data: string | Uint8Array) => void;
       resizeSSH: (sessionId: string, cols: number, rows: number) => void;
       disconnectSSH: (sessionId: string) => Promise<void>;
       onSSHData: (sessionId: string, callback: (data: Uint8Array) => void) => () => void;
       /** `exitCode` is set when the shell has ended by itself, not when the connection was lost. */
       onSSHClosed: (callback: (data: { sessionId: string; exitCode?: number }) => void) => () => void;
-      onSSHForwardStatus: (callback: (event: PortForwardStatusEvent) => void) => () => void;
+      /** Something to do or to know while the connection is being established. */
+      onSSHHint: (callback: (data: { sessionId: string; text: string }) => void) => () => void;
+
+      // Questions of servers during a login
+      /** All open dialogs, after every change. */
+      onLoginDialogs: (callback: (dialogs: LoginDialogState[]) => void) => () => void;
+      answerLogin: (id: number, step: number, reply: LoginReply) => void;
+      /** The user has logged in somewhere: tabs that wait for them can try again on their own. */
+      onLoginSucceeded: (callback: () => void) => () => void;
+
+      // Port forwards
+      listTunnels: () => Promise<TunnelState[]>;
+      /** Also tries failed forwards again. Rejects like `connectSSH` if there is no connection. */
+      startTunnel: (host: SSHHost) => Promise<void>;
+      stopTunnel: (hostId: string) => Promise<void>;
+      onTunnelsChanged: (callback: (tunnels: TunnelState[]) => void) => () => void;
 
       // Serial Terminal
       listSerialPorts: () => Promise<SerialPortInfo[]>;
@@ -78,10 +98,12 @@ declare global {
       getDefaultSessionLogDirectory: () => Promise<string>;
       // SFTP
       // SFTP & SCP
-      listSFTP: (host: SSHHost, remotePath: string) => Promise<RemoteFileItem[]>;
-      /** Absolute form of a remote directory (`.`, `..`, `~` resolved by the server). */
-      resolveSFTPPath: (host: SSHHost, remotePath: string) => Promise<string>;
-      existsSFTP: (host: SSHHost, remotePath: string) => Promise<boolean>;
+      /** `automatic`: not asked for by the user, see `SSHConnectOptions`. `requestId`: for `cancelTransfer`, also during the login. */
+      listSFTP: (host: SSHHost, remotePath: string, options?: { automatic?: boolean; requestId?: string }) => Promise<RemoteFileItem[]>;
+      /** Absolute form of a remote directory (`.`, `..`, `~` resolved by the server). `requestId` as above. */
+      resolveSFTPPath: (host: SSHHost, remotePath: string, requestId?: string) => Promise<string>;
+      /** Those of the names that are taken in a remote folder. */
+      findExistingSFTP: (host: SSHHost, directory: string, names: string[]) => Promise<string[]>;
       uploadSFTP: (host: SSHHost, localPath: string, remotePath: string, transferId: string) => Promise<void>;
       /** Resolves with the entries of a folder that had to be left out. */
       downloadSFTP: (host: SSHHost, remotePath: string, localPath: string, transferId: string) => Promise<string[]>;
@@ -92,6 +114,8 @@ declare global {
       readFileSFTP: (host: SSHHost, remotePath: string) => Promise<RemoteTextFile>;
       writeFileSFTP: (host: SSHHost, remotePath: string, content: string) => Promise<void>;
       getSFTPProtocolMode: (host: SSHHost) => Promise<'sftp' | 'scp'>;
+      /** Checks a transfer without starting it: where it ends up and what it would replace. */
+      resolveSCPTarget: (options: SCPTransferOptions) => Promise<SCPTarget>;
       executeSCP: (options: SCPTransferOptions) => Promise<SCPTransferResult>;
       cancelTransfer: (transferId: string) => Promise<boolean>;
       onTransferProgress: (callback: (data: TransferProgressEvent) => void) => () => void;
@@ -99,7 +123,7 @@ declare global {
       // Local Files
       getLocalHome: () => Promise<string>;
       listLocalFiles: (dirPath: string) => Promise<LocalFileItem[]>;
-      existsLocal: (filePath: string) => Promise<boolean>;
+      findExistingLocal: (directory: string, names: string[]) => Promise<string[]>;
       /** Path of a file dropped from the Finder; empty for files that do not exist on disk. */
       getPathForFile: (file: File) => string;
 

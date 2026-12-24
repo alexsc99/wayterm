@@ -23,15 +23,17 @@ Einen privaten Schlüssel zu kopieren bedeutet, dass ein verlorenes iPhone auch 
 
 ## Was es kann und was nicht
 
-Terminal in Tabs mit Farbschemata der Desktop-App, Tastenleiste über der Tastatur (esc, ctrl, alt, Tabulator, Pfeile, Sonderzeichen, F1–F12; seitlich wischen), Snippets mit Platzhaltern, Anmeldung mit Schlüssel oder Passwort, Jump-Hosts, Prüfung der Host-Schlüssel, automatisches Wiederverbinden, Dateien ansehen, laden, hochladen, umbenennen und löschen.
+Terminal in Tabs mit Farbschemata der Desktop-App, Tastenleiste über der Tastatur (esc, ctrl, alt, Tabulator, Pfeile, Sonderzeichen, F1–F12; seitlich wischen), Snippets mit Platzhaltern, Anmeldung mit Schlüssel, Passwort, Einmalcode und Bestätigung in einer App, Jump-Hosts, Prüfung der Host-Schlüssel, automatisches Wiederverbinden, Dateien ansehen, laden, hochladen, umbenennen und löschen.
 
 Nicht enthalten sind lokale Shell, serielle Verbindungen, Port-Weiterleitungen, Agent-Weiterleitung, Split-Ansicht, Shell-Integration, SCP-Fallback und PuTTY-Schlüssel (PPK). Der Server muss AES-GCM und einen ECDH-Schlüsselaustausch anbieten; OpenSSH tut das seit vielen Jahren.
 
-iOS hält Apps im Hintergrund nach kurzer Zeit an, dabei bricht die Verbindung ab. Wayterm verbindet sich beim Zurückkehren neu. Damit Programme auf dem Server weiterlaufen, `tmux` oder `screen` verwenden.
+iOS hält Apps im Hintergrund nach kurzer Zeit an, dabei bricht die Verbindung ab. Wayterm verbindet sich beim Zurückkehren neu. Nur wenn du für die Anmeldung gebraucht wirst, etwa für einen Einmalcode oder die Bestätigung in einer App, wartet es auf **Neu verbinden**. Damit Programme auf dem Server weiterlaufen, `tmux` oder `screen` verwenden.
 
 ## Wo die Daten liegen
 
 Passwörter und private Schlüssel stehen im Schlüsselbund des Geräts, nur bei entsperrtem Gerät lesbar und ohne iCloud-Abgleich. Hosts, bekannte Host-Schlüssel, Snippets und Einstellungen liegen als JSON im Datenbereich der App.
+
+Ein Passwort, das du nur beim Verbinden eintippst, merkt sich der Tab im Arbeitsspeicher, bis du ihn schließt. So kann er sich ohne Rückfrage neu verbinden. Einmalcodes merkt sich Wayterm nie.
 
 Ein unbekannter Host-Schlüssel wird einmal zur Bestätigung angezeigt. Hat sich ein bekannter Schlüssel geändert, bricht die Verbindung ab, bis der alte unter **Einstellungen › Bekannte Hosts** gelöscht ist.
 
@@ -50,4 +52,4 @@ cd ios/WaytermKit
 swift test
 ```
 
-Die Tests starten eigene SSH-Server auf `127.0.0.1` und beenden sie wieder. Für die Passwort-Anmeldung brauchen sie `npm install` im Hauptverzeichnis.
+Die Tests starten eigene SSH-Server auf `127.0.0.1` und beenden sie wieder. Für die Anmeldung mit Passwort und Einmalcode brauchen sie `npm install` im Hauptverzeichnis.

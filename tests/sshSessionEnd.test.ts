@@ -5,14 +5,14 @@ import {
   recordingWindow,
   startSshServer,
   testHost,
-  trustAllHostKeys,
   type TestServer,
 } from './helpers/sshTestServer';
+import { testLinks } from './helpers/links';
 
 vi.mock('electron', () => ({}));
 
 let server: TestServer;
-const service = new SSHService(trustAllHostKeys, () => []);
+const service = new SSHService(testLinks().links);
 
 afterEach(() => {
   service.disconnectAll();

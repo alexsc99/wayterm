@@ -8,6 +8,7 @@ import { emitProgress } from './TransferRegistry';
 import { collectLocalTree } from './localTree';
 import { escapeShellPath, execCommand } from './remoteExec';
 import { assertPlainFileName } from './remoteNames';
+import { TRANSFER_CANCELLED } from '../../../src/utils/transferNotice';
 
 // SCP protocol (remote `scp -t` sink / `scp -f` source) over an SSH exec channel.
 
@@ -64,7 +65,7 @@ export async function scpUpload(
 
   const checkCancelled = () => {
     if (control.cancelled) {
-      throw new Error('Übertragung abgebrochen');
+      throw new Error(TRANSFER_CANCELLED);
     }
   };
 
@@ -87,6 +88,8 @@ export async function scpUpload(
 
   const writeBuffer = (buf: Buffer | string): Promise<void> => {
     checkCancelled();
+    // ssh2 would go on taking data after the end. The last words of the server may tell the reason for it.
+    if (!stream.readable) return readAck();
     return new Promise<void>((resolve, reject) => {
       const ok = stream.write(buf, (err?: Error | null) => {
         if (err) reject(err);
@@ -96,14 +99,19 @@ export async function scpUpload(
       } else {
         const onDrain = () => {
           stream.removeListener('error', onErr);
+          stream.removeListener('close', onClose);
           resolve();
         };
         const onErr = (err: Error) => {
           stream.removeListener('drain', onDrain);
+          stream.removeListener('close', onClose);
           reject(err);
         };
+        // A closed channel never drains.
+        const onClose = () => void readAck().then(resolve, reject);
         stream.once('drain', onDrain);
         stream.once('error', onErr);
+        stream.once('close', onClose);
       }
     });
   };
@@ -313,7 +321,7 @@ export async function scpDownload(
 
   const checkCancelled = () => {
     if (control.cancelled) {
-      throw new Error('Übertragung abgebrochen');
+      throw new Error(TRANSFER_CANCELLED);
     }
   };
 

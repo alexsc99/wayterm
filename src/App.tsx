@@ -1,32 +1,32 @@
-import React, { useState, useEffect, useRef } from 'react';
+import React, { useState, useEffect, useRef, useCallback } from 'react';
 import { flushSync } from 'react-dom';
 import { version as appVersion } from '../package.json';
-import { SSHHost, SSHKeyFile, SSHSession, SerialConfig, TerminalSessionType } from './types';
+import { SSHConnectOptions, SSHHost, SSHKeyFile, SSHSession, SerialConfig, TerminalSessionType, TunnelState } from './types';
 import { Navigation, ActiveTab } from './components/Navigation';
 import { HostManager } from './components/HostManager';
 import { KeyManager } from './components/KeyManager';
-import { TerminalView, TerminalBridge, SessionReconnectState } from './components/TerminalView';
+import { TerminalView, TerminalBridge, SessionConnectionState } from './components/TerminalView';
 import { SFTPExplorer } from './components/SFTPExplorer';
 import { SCPBuilder } from './components/SCPBuilder';
 import { SerialConnectModal } from './components/SerialConnectModal';
 import { CommandPalette } from './components/CommandPalette';
 import { AppearanceModal } from './components/AppearanceModal';
 import { ToastContainer, ToastItem } from './components/Toast';
+import { TunnelIndicator } from './components/TunnelIndicator';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { Search, Activity, Wifi, Terminal, Cable, Laptop, PanelLeft, Palette } from 'lucide-react';
 import { loadTerminalSettings } from './utils/terminalSettings';
 import { getAppTheme } from './utils/appThemes';
-import { findMissingPassword, isAuthError } from './utils/credentials';
-import { describeImport, selectNewHosts } from './utils/sshConfigImport';
+import { isAuthError, isHostKeyError, isLoginRequired } from './utils/credentials';
+import { completeProxyCommands, describeImport, selectNewHosts } from './utils/sshConfigImport';
+import { TunnelNotices } from './utils/tunnels';
 import { useAppearance } from './hooks/useAppearance';
-import { useCredentialPrompt } from './hooks/useCredentialPrompt';
+import { useLoginDialogs } from './hooks/useLoginDialogs';
 
 const OPEN_SESSIONS_STORAGE_KEY = 'putty_plus_open_sessions';
 const SIDEBAR_COLLAPSED_STORAGE_KEY = 'putty_plus_sidebar_collapsed';
 const AUTO_RECONNECT_DELAYS_S = [2, 4, 8, 16, 30];
 const AUTO_RECONNECT_MAX_ATTEMPTS = 10;
-// Retrying cannot fix an unconfirmed or broken host key.
-const HOST_KEY_ERROR_PATTERN = /Host-Schlüssel|Host-Key/;
 
 /** Tab list entry in localStorage: references only (never host objects or secrets). */
 interface PersistedSession {
@@ -35,6 +35,7 @@ interface PersistedSession {
   serialConfig?: SerialConfig;
   title: string;
   titleLocked?: boolean;
+  neededUser?: boolean;
   /** Id under which the tab's scrollback snapshot was stored on quit. */
   snapshotId?: string;
 }
@@ -58,6 +59,7 @@ const persistOpenSessions = (sessions: SSHSession[], activeSessionId: string | n
         type: session.type,
         title: session.title,
         titleLocked: session.titleLocked || undefined,
+        neededUser: session.neededUser || undefined,
         snapshotId: session.id,
         hostId: session.type === 'ssh' ? session.host?.id : undefined,
         serialConfig: session.type === 'serial' ? session.serialConfig : undefined,
@@ -82,6 +84,7 @@ const readPersistedSessions = (): { sessions: (PersistedSession | null)[]; activ
       const common = {
         title: entry.title,
         ...(entry.titleLocked === true ? { titleLocked: true } : {}),
+        ...(entry.neededUser === true ? { neededUser: true } : {}),
         ...(typeof entry.snapshotId === 'string' ? { snapshotId: entry.snapshotId } : {}),
       };
       if (entry.type === 'local') return { type: entry.type, ...common };
@@ -103,6 +106,16 @@ const readPersistedSessions = (): { sessions: (PersistedSession | null)[]; activ
   }
 };
 
+/** What is being done to connect an SSH tab, or what it waits for. */
+interface ConnectJob {
+  state: SessionConnectionState;
+  /** Aborted when the job is over or the user cancels it. */
+  controller: AbortController;
+  /** Electron may report the end of a session before the reply to its start. */
+  hasSessionEnded?: boolean;
+  timer?: ReturnType<typeof setTimeout>;
+}
+
 export const App: React.FC = () => {
   const [currentTab, setCurrentTab] = useState<ActiveTab>('hosts');
   const [hosts, setHosts] = useState<SSHHost[]>([]);
@@ -117,12 +130,14 @@ export const App: React.FC = () => {
   const activeSessionIdRef = useRef(activeSessionId);
   activeSessionIdRef.current = activeSessionId;
   const terminalBridgeRef = useRef<TerminalBridge | null>(null);
-  const [reconnectStates, setReconnectStates] = useState<Record<string, SessionReconnectState>>({});
-  const reconnectJobsRef = useRef(
-    new Map<string, { attempt: number; timer: ReturnType<typeof setTimeout> | null; inFlight: boolean }>()
-  );
-  // Port-forward toasts already shown per session connection (`forwardId:state`).
-  const forwardToastsRef = useRef(new Map<string, Set<string>>());
+  // At most one job per tab; a tab without one is connected or given up. The state is their copy for rendering.
+  const connectJobsRef = useRef(new Map<string, ConnectJob>());
+  const [connectionStates, setConnectionStates] = useState<Record<string, SessionConnectionState>>({});
+  const [tunnels, setTunnels] = useState<TunnelState[]>([]);
+  const tunnelsRef = useRef(tunnels);
+  tunnelsRef.current = tunnels;
+  // Hosts whose tunnel has been said to go on without a tab.
+  const announcedTunnelsRef = useRef(new Set<string>());
   const restoreStateRef = useRef<'pending' | 'running' | 'done'>('pending');
 
   // Modal & Selection state
@@ -134,6 +149,7 @@ export const App: React.FC = () => {
   const [isCommandPaletteOpen, setIsCommandPaletteOpen] = useState(false);
   const { appearance, updateAppearance, terminalTheme } = useAppearance();
   const [isAppearanceOpen, setIsAppearanceOpen] = useState(false);
+  const sidebarToggleRef = useRef<HTMLButtonElement>(null);
   const [isSidebarCollapsed, setIsSidebarCollapsed] = useState(() => {
     try {
       return localStorage.getItem(SIDEBAR_COLLAPSED_STORAGE_KEY) === 'true';
@@ -154,13 +170,16 @@ export const App: React.FC = () => {
     duration = 4500
   ) => {
     const id = `toast_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
-    setToasts((prev) => [...prev, { id, type, message, duration }]);
+    // The reason of an error is often nowhere else, so there has to be time to read it.
+    const readingTime = type === 'error' ? message.length * 60 : 0;
+    setToasts((prev) => [...prev, { id, type, message, duration: Math.max(duration, readingTime) }]);
   };
 
-  const dismissToast = (id: string) => {
+  // Stable, because a new function restarts the timers of all toasts.
+  const dismissToast = useCallback((id: string) => {
     setToasts((prev) => prev.filter((t) => t.id !== id));
-  };
-  const { withCredentials, credentialPrompt } = useCredentialPrompt(hostsRef, (host) => handleSaveHost(host));
+  }, []);
+  const { withCredentials, loginDialog } = useLoginDialogs(hostsRef, (host) => handleSaveHost(host));
 
   // Load hosts from the secure store, migrating any legacy browser cache first.
   useEffect(() => {
@@ -264,7 +283,8 @@ export const App: React.FC = () => {
   };
 
   const handleDeleteHost = async (id: string) => {
-    if (!confirm('Diesen Host wirklich löschen?')) return;
+    const hasTunnel = tunnels.some((tunnel) => tunnel.hostId === id);
+    if (!confirm(`Diesen Host wirklich löschen?${hasTunnel ? ' Sein Tunnel wird dabei beendet.' : ''}`)) return;
     try {
       if (!window.electronAPI) throw new Error('Hostspeicher nicht verfügbar.');
       if (localStorage.getItem('terminus_hosts') !== null) throw new Error('Die Migration der alten Hostdaten ist noch nicht abgeschlossen.');
@@ -286,17 +306,113 @@ export const App: React.FC = () => {
         return;
       }
       const newEntries = selectNewHosts(entries, hosts);
-      for (const { host } of newEntries) setHosts(await window.electronAPI.saveHost(host));
-      alert(describeImport(newEntries));
+      const completed = completeProxyCommands(entries, hosts);
+      for (const host of [...newEntries.map((entry) => entry.host), ...completed]) setHosts(await window.electronAPI.saveHost(host));
+      alert(describeImport(newEntries, completed));
     } catch (err: unknown) {
       const message = err instanceof Error ? err.message : String(err);
       alert(`Fehler beim Einlesen von ~/.ssh/config: ${message}`);
     }
   };
 
+  // ── Connecting SSH tabs ───────────────────────────────────────────────
+  const publishConnectionStates = () => {
+    setConnectionStates(Object.fromEntries(Array.from(connectJobsRef.current, ([sessionId, { state }]) => [sessionId, state])));
+  };
+
+  /** Replaces the job of the tab, which must not touch it from then on. */
+  const startConnectJob = (sessionId: string, state: SessionConnectionState): ConnectJob => {
+    endConnectJob(sessionId);
+    const job: ConnectJob = { state, controller: new AbortController() };
+    connectJobsRef.current.set(sessionId, job);
+    publishConnectionStates();
+    return job;
+  };
+
+  const endConnectJob = (sessionId: string) => {
+    const job = connectJobsRef.current.get(sessionId);
+    if (!job) return;
+    clearTimeout(job.timer);
+    job.controller.abort();
+    connectJobsRef.current.delete(sessionId);
+    publishConnectionStates();
+  };
+
+  /** Directory the shell of a session last reported (OSC 7); reconnects start there again. */
+  const reportedCwd = (sessionId: string) => terminalBridgeRef.current?.getCwd(sessionId) ?? undefined;
+
+  const terminalSize = (sessionId: string) => terminalBridgeRef.current?.getSize(sessionId) ?? { cols: 80, rows: 24 };
+
+  /**
+   * Connects a tab, which ends its job. False if the user has given up or the job was replaced. In the first case
+   * the tab still has the job, and whoever has started it decides what becomes of the tab.
+   */
+  const connectTab = async (
+    { id, neededUser: neededUserBefore }: SSHSession,
+    host: SSHHost,
+    job: ConnectJob,
+    { automatic, cwd = reportedCwd(id) }: Pick<SSHConnectOptions, 'automatic' | 'cwd'> = {}
+  ): Promise<boolean> => {
+    const api = window.electronAPI;
+    if (!api) return false;
+    const { signal } = job.controller;
+    const connect = async (current: SSHHost): Promise<true | null> => {
+      if (signal.aborted) return null;
+      const { cols, rows } = terminalSize(id);
+      const { neededUser, notice } = await api.connectSSH(id, current, cols, rows, { automatic, cwd, neededUserBefore });
+      if (signal.aborted) return null;
+      endConnectJob(id);
+      // Keep entered credentials in memory so later (auto-)reconnects do not prompt again.
+      setSessions((prev) => prev.map((s) => (s.id === id ? { ...s, host: current, connected: !job.hasSessionEnded, neededUser } : s)));
+      if (notice) terminalBridgeRef.current?.writeNotice(id, notice, 'warning');
+      return true;
+    };
+    try {
+      return !!(await (automatic ? connect(host) : withCredentials(host, connect, signal)));
+    } catch (err: unknown) {
+      if (signal.aborted) return false;
+      throw err;
+    }
+  };
+
+  /** Only the user can go on: here with a click, or by logging in elsewhere. */
+  const waitForLogin = (sessionId: string) => {
+    startConnectJob(sessionId, { phase: 'login' });
+    terminalBridgeRef.current?.writeNotice(
+      sessionId,
+      'Für die Anmeldung wirst du gebraucht. Klicke „Anmelden“ – andere Tabs und Tunnel zu diesem Host kommen dann von selbst zurück.',
+      'warning'
+    );
+  };
+
+  /** The user has logged in somewhere, which may be all that this tab was waiting for. */
+  const retryAfterLogin = async (session: SSHSession, host: SSHHost) => {
+    const job = startConnectJob(session.id, { phase: 'login' });
+    try {
+      if (await connectTab(session, host, job, { automatic: true })) {
+        terminalBridgeRef.current?.writeNotice(session.id, 'Verbindung wiederhergestellt.', 'success');
+      }
+    } catch {
+      // It was not: the tab goes on waiting.
+    }
+  };
+
+  const handleCancelConnect = (sessionId: string) => {
+    const job = connectJobsRef.current.get(sessionId);
+    if (!job) return;
+    // Abort a running handshake so a late success cannot silently revive the session.
+    void window.electronAPI?.disconnectSSH(sessionId);
+    if (job.state.phase === 'connecting') {
+      job.controller.abort();
+      return;
+    }
+    endConnectJob(sessionId);
+    terminalBridgeRef.current?.writeNotice(sessionId, 'Automatische Neuverbindung abgebrochen.', 'warning');
+  };
+
   // Terminal Sessions
   const removeTerminalSession = (sessionId: string) => {
-    forwardToastsRef.current.delete(sessionId);
+    endConnectJob(sessionId);
     setSessions((prev) => {
       const next = prev.filter((session) => session.id !== sessionId);
       setActiveSessionId((current) =>
@@ -320,12 +436,32 @@ export const App: React.FC = () => {
 
   /** `cwd` only takes effect for hosts with shell integration (the start directory is set by its bootstrap). */
   const openSSHTerminal = async (host: SSHHost, cwd?: string) => {
+    const newSession: SSHSession = {
+      id: newSessionId('term'),
+      type: 'ssh',
+      host,
+      connected: false,
+      title: host.label || host.hostname,
+    };
+    const formerSessionId = activeSessionIdRef.current;
+    setSessions((prev) => [...prev, newSession]);
+    setActiveSessionId(newSession.id);
+    setCurrentTab('terminal');
+    const job = startConnectJob(newSession.id, { phase: 'connecting' });
     try {
-      await withCredentials(host, (current) => connectInNewTab(current, cwd));
+      await connectTab(newSession, host, job, { cwd });
     } catch (err: unknown) {
       const message = err instanceof Error ? err.message : String(err || '');
       showToast(`SSH-Verbindung fehlgeschlagen: ${message}`, 'error');
     }
+    // The tab only stays open if something has come of it.
+    if (connectJobsRef.current.get(newSession.id) !== job) return;
+    // Whoever is still looking at it gets back to where they have opened it.
+    if (activeSessionIdRef.current === newSession.id) {
+      setCurrentTab((tab) => (tab === 'terminal' ? currentTab : tab));
+      setActiveSessionId(formerSessionId);
+    }
+    removeTerminalSession(newSession.id);
   };
 
   const handleConnectLocalTerminal = () => void startLocalTerminal();
@@ -389,36 +525,6 @@ export const App: React.FC = () => {
     }
   };
 
-  /** The tab only stays open if the connection succeeds. */
-  const connectInNewTab = async (host: SSHHost, cwd?: string): Promise<true | null> => {
-    const sessionId = newSessionId('term');
-    const newSession: SSHSession = {
-      id: sessionId,
-      type: 'ssh',
-      host,
-      connected: false,
-      title: host.label || host.hostname,
-    };
-
-    setSessions((prev) => [...prev, newSession]);
-    setActiveSessionId(sessionId);
-    setCurrentTab('terminal');
-    if (!window.electronAPI) return null;
-    try {
-      await window.electronAPI.connectSSH(sessionId, host, 80, 24, { cwd });
-    } catch (err: unknown) {
-      removeTerminalSession(sessionId);
-      throw err;
-    }
-    setSessions((prev) =>
-      prev.map((s) => (s.id === sessionId ? { ...s, connected: true } : s))
-    );
-    return true;
-  };
-
-  /** Directory the shell of a session last reported (OSC 7); reconnects start there again. */
-  const reportedCwd = (sessionId: string) => terminalBridgeRef.current?.getCwd(sessionId) ?? undefined;
-
   const disconnectSessionBackend = (session: SSHSession) => {
     if (!window.electronAPI) return;
     if (session.type === 'local') {
@@ -432,22 +538,29 @@ export const App: React.FC = () => {
 
   const handleCloseTerminal = (sessionId: string) => {
     const target = sessionsRef.current.find((s) => s.id === sessionId);
-    stopAutoReconnect(sessionId);
     // Prune eagerly: the ssh:closed caused by this disconnect must never look like a drop.
     sessionsRef.current = sessionsRef.current.filter((s) => s.id !== sessionId);
     if (target) disconnectSessionBackend(target);
     removeTerminalSession(sessionId);
+    if (target?.host) announceRemainingTunnel(target.host.id);
   };
 
-  const handleReconnectSession = async (sessionId: string, cols = 80, rows = 24) => {
+  /** Tunnels outlive the tabs they have started with. Said once per host. */
+  const announceRemainingTunnel = (hostId: string) => {
+    const tunnel = tunnelsRef.current.find((other) => other.hostId === hostId && other.status === 'active');
+    if (!tunnel || announcedTunnelsRef.current.has(hostId) || sessionsRef.current.some((s) => s.host?.id === hostId)) return;
+    announcedTunnelsRef.current.add(hostId);
+    showToast(`Tunnel zu „${tunnel.label}“ läuft weiter. Stoppen: unten in der Statusleiste.`, 'info', 8000);
+  };
+
+  const handleReconnectSession = async (sessionId: string) => {
     const target = sessionsRef.current.find((s) => s.id === sessionId);
     if (!target || !window.electronAPI) return;
-    // Manual reconnect replaces auto-reconnect; the backend cancels any handshake still pending for this id.
-    stopAutoReconnect(sessionId);
     if (target.type === 'ssh') {
-      if (target.host) await reconnectSSHSession(target, target.host, cols, rows);
+      if (target.host) await reconnectSSHSession(target, target.host);
       return;
     }
+    const { cols, rows } = terminalSize(sessionId);
     try {
       if (target.type === 'local') {
         await window.electronAPI.connectLocalTerm(sessionId, cols, rows, {
@@ -469,30 +582,19 @@ export const App: React.FC = () => {
     }
   };
 
-  // Reconnects an existing SSH tab in place, prompting for credentials when needed.
-  const reconnectSSHSession = async (target: SSHSession, host: SSHHost, cols: number, rows: number) => {
-    const api = window.electronAPI;
-    if (!api) return;
-    const isOpen = () => sessionsRef.current.some((s) => s.id === target.id);
+  // Reconnects an existing SSH tab in place, prompting for credentials when needed. Replaces auto-reconnect.
+  const reconnectSSHSession = async (target: SSHSession, host: SSHHost) => {
+    const wasWaitingForLogin = connectJobsRef.current.get(target.id)?.state.phase === 'login';
+    const job = startConnectJob(target.id, { phase: 'connecting' });
     try {
-      const connected = await withCredentials(host, async (current) => {
-        if (!isOpen()) return null;
-        await api.connectSSH(target.id, current, cols, rows, { cwd: reportedCwd(target.id) });
-        if (!isOpen()) {
-          void api.disconnectSSH(target.id);
-          return null;
-        }
-        // Keep entered credentials in memory so later (auto-)reconnects do not prompt again.
-        setSessions((prev) =>
-          prev.map((s) => (s.id === target.id ? { ...s, host: current, connected: true } : s))
-        );
-        return true;
-      });
-      if (connected) showToast(`Sitzung "${target.title}" neu verbunden.`, 'success', 2500);
+      if (await connectTab(target, host, job)) showToast(`Sitzung "${target.title}" neu verbunden.`, 'success', 2500);
     } catch (err: unknown) {
       const message = err instanceof Error ? err.message : String(err);
       showToast(`Neuverbindung fehlgeschlagen: ${message}`, 'error');
     }
+    if (connectJobsRef.current.get(target.id) !== job) return;
+    if (wasWaitingForLogin) startConnectJob(target.id, { phase: 'login' });
+    else endConnectJob(target.id);
   };
 
   const handleDuplicateSession = (sessionId: string, cwd?: string) => {
@@ -508,37 +610,17 @@ export const App: React.FC = () => {
   };
 
   // ── Auto-reconnect (SSH) ──────────────────────────────────────────────
-  // Job present = loop active. Timer pending = waiting; inFlight = connectSSH running.
+  // Every step is a job of its own: waiting for the timer or the network, then the attempt.
   // Ends on success, tab close, manual reconnect/cancel, auth/host-key error, or after the last attempt.
-  const setReconnectState = (sessionId: string, state: SessionReconnectState | null) => {
-    setReconnectStates((prev) => {
-      if (state) return { ...prev, [sessionId]: state };
-      if (!(sessionId in prev)) return prev;
-      const next = { ...prev };
-      delete next[sessionId];
-      return next;
-    });
-  };
-
-  const stopAutoReconnect = (sessionId: string) => {
-    const job = reconnectJobsRef.current.get(sessionId);
-    if (!job) return;
-    clearTimeout(job.timer ?? undefined);
-    reconnectJobsRef.current.delete(sessionId);
-    setReconnectState(sessionId, null);
-  };
-
-  const scheduleReconnectAttempt = (sessionId: string, reason: string) => {
-    const job = reconnectJobsRef.current.get(sessionId);
-    if (!job) return;
+  const scheduleReconnectAttempt = (sessionId: string, reason: string, attempt = 1) => {
     const bridge = terminalBridgeRef.current;
     if (!loadTerminalSettings().autoReconnect) {
-      stopAutoReconnect(sessionId);
+      endConnectJob(sessionId);
       bridge?.writeNotice(sessionId, `${reason} – automatische Neuverbindung ist deaktiviert.`, 'warning');
       return;
     }
-    if (job.attempt >= AUTO_RECONNECT_MAX_ATTEMPTS) {
-      stopAutoReconnect(sessionId);
+    if (attempt > AUTO_RECONNECT_MAX_ATTEMPTS) {
+      endConnectJob(sessionId);
       bridge?.writeNotice(
         sessionId,
         `${reason} – automatische Neuverbindung nach ${AUTO_RECONNECT_MAX_ATTEMPTS} Versuchen beendet. „Neu verbinden“ für einen weiteren Versuch.`,
@@ -546,70 +628,43 @@ export const App: React.FC = () => {
       );
       return;
     }
-    const delay = AUTO_RECONNECT_DELAYS_S[Math.min(job.attempt, AUTO_RECONNECT_DELAYS_S.length - 1)];
-    const attempt = job.attempt + 1;
+    const delay = AUTO_RECONNECT_DELAYS_S[Math.min(attempt, AUTO_RECONNECT_DELAYS_S.length) - 1];
     bridge?.writeNotice(
       sessionId,
       `${reason} – neuer Versuch in ${delay} s (${attempt}/${AUTO_RECONNECT_MAX_ATTEMPTS}) …`,
       'warning'
     );
-    setReconnectState(sessionId, {
+    const job = startConnectJob(sessionId, {
       attempt,
       maxAttempts: AUTO_RECONNECT_MAX_ATTEMPTS,
       phase: 'waiting',
       delaySeconds: delay,
     });
-    job.timer = setTimeout(() => {
-      job.timer = null;
-      void runReconnectAttempt(sessionId);
-    }, delay * 1000);
+    job.timer = setTimeout(() => void runReconnectAttempt(sessionId, attempt), delay * 1000);
   };
 
-  const runReconnectAttempt = async (sessionId: string) => {
-    const job = reconnectJobsRef.current.get(sessionId);
-    if (!job || job.inFlight) return;
-    if (job.timer) {
-      clearTimeout(job.timer);
-      job.timer = null;
-    }
+  const runReconnectAttempt = async (sessionId: string, attempt: number) => {
     const session = sessionsRef.current.find((s) => s.id === sessionId);
-    const api = window.electronAPI;
-    if (!session?.host || !api) {
-      stopAutoReconnect(sessionId);
-      return;
-    }
+    if (!session?.host) return;
+    const progress = { attempt, maxAttempts: AUTO_RECONNECT_MAX_ATTEMPTS };
     if (!navigator.onLine) {
       // Waiting for the network does not consume an attempt; the `online` event resumes the loop.
-      setReconnectState(sessionId, {
-        attempt: job.attempt + 1,
-        maxAttempts: AUTO_RECONNECT_MAX_ATTEMPTS,
-        phase: 'offline',
-      });
+      startConnectJob(sessionId, { ...progress, phase: 'offline' });
       return;
     }
-    job.attempt += 1;
-    job.inFlight = true;
-    setReconnectState(sessionId, {
-      attempt: job.attempt,
-      maxAttempts: AUTO_RECONNECT_MAX_ATTEMPTS,
-      phase: 'connecting',
-    });
-    const size = terminalBridgeRef.current?.getSize(sessionId);
+    const job = startConnectJob(sessionId, { ...progress, phase: 'retrying' });
     try {
-      await api.connectSSH(sessionId, session.host, size?.cols ?? 80, size?.rows ?? 24, { cwd: reportedCwd(sessionId) });
-      // Superseded by tab close/cancel (backend handshake aborted) or a manual reconnect that owns the id now.
-      if (reconnectJobsRef.current.get(sessionId) !== job) return;
-      stopAutoReconnect(sessionId);
-      setSessions((prev) =>
-        prev.map((s) => (s.id === sessionId ? { ...s, connected: true } : s))
-      );
-      terminalBridgeRef.current?.writeNotice(sessionId, 'Verbindung wiederhergestellt.', 'success');
+      if (await connectTab(session, session.host, job, { automatic: true })) {
+        terminalBridgeRef.current?.writeNotice(sessionId, 'Verbindung wiederhergestellt.', 'success');
+      }
     } catch (err: unknown) {
-      if (reconnectJobsRef.current.get(sessionId) !== job) return;
-      job.inFlight = false;
       const message = err instanceof Error ? err.message : String(err);
-      if (isAuthError(message) || HOST_KEY_ERROR_PATTERN.test(message)) {
-        stopAutoReconnect(sessionId);
+      if (isLoginRequired(message)) {
+        waitForLogin(sessionId);
+        return;
+      }
+      if (isAuthError(message) || isHostKeyError(message)) {
+        endConnectJob(sessionId);
         terminalBridgeRef.current?.writeNotice(
           sessionId,
           `${message} – automatische Neuverbindung beendet. „Neu verbinden“ für einen weiteren Versuch.`,
@@ -618,24 +673,17 @@ export const App: React.FC = () => {
         showToast(`Automatische Neuverbindung für "${session.title}" beendet: ${message}`, 'error', 8000);
         return;
       }
-      scheduleReconnectAttempt(sessionId, `Neuverbindung fehlgeschlagen: ${message}`);
+      scheduleReconnectAttempt(sessionId, `Neuverbindung fehlgeschlagen: ${message}`, attempt + 1);
     }
   };
 
-  const handleCancelAutoReconnect = (sessionId: string) => {
-    const job = reconnectJobsRef.current.get(sessionId);
-    if (!job) return;
-    // Abort a running handshake so a late success cannot silently revive the session.
-    if (job.inFlight) void window.electronAPI?.disconnectSSH(sessionId);
-    stopAutoReconnect(sessionId);
-    terminalBridgeRef.current?.writeNotice(sessionId, 'Automatische Neuverbindung abgebrochen.', 'warning');
-  };
-
   const handleSSHClosed = (sessionId: string, exitCode?: number) => {
-    forwardToastsRef.current.delete(sessionId);
     // Tab already gone: closed by the user (Cmd+W, close button), not a drop.
     const session = sessionsRef.current.find((s) => s.id === sessionId);
     if (!session) return;
+    const job = connectJobsRef.current.get(sessionId);
+    // A tab that is still connected has just lost its former session to the new one.
+    if (job && !session.connected) job.hasSessionEnded = true;
     setSessions((prev) =>
       prev.map((s) => (s.id === sessionId ? { ...s, connected: false } : s))
     );
@@ -646,9 +694,8 @@ export const App: React.FC = () => {
       return;
     }
     // Only drops of an established connection qualify; failed connects reject connectSSH without ssh:closed.
-    if (!session.connected || !session.host || reconnectJobsRef.current.has(sessionId)) return;
-    if (!loadTerminalSettings().autoReconnect || findMissingPassword(session.host, hostsRef.current)) return;
-    reconnectJobsRef.current.set(sessionId, { attempt: 0, timer: null, inFlight: false });
+    if (!session.connected || !session.host || job) return;
+    if (!loadTerminalSettings().autoReconnect) return;
     scheduleReconnectAttempt(sessionId, 'Verbindung getrennt');
   };
 
@@ -664,7 +711,8 @@ export const App: React.FC = () => {
     if (saved) {
       for (const [index, entry] of saved.sessions.entries()) {
         if (!entry) continue;
-        const common = { connected: false, title: entry.title, ...(entry.titleLocked ? { titleLocked: true } : {}) };
+        const { title, titleLocked, neededUser } = entry;
+        const common = { connected: false, title, titleLocked, neededUser };
         let session: SSHSession | null = null;
         if (entry.type === 'local') {
           session = { id: newSessionId('local'), type: 'local', ...common };
@@ -701,6 +749,7 @@ export const App: React.FC = () => {
       setSessions((prev) => [...restored, ...prev]);
       setActiveSessionId(activeId ?? restored[restored.length - 1].id);
       setCurrentTab('terminal');
+      for (const { id, type } of restored) if (type === 'ssh') startConnectJob(id, { phase: 'connecting' });
     });
     for (const [sessionId, content] of snapshots) {
       terminalBridgeRef.current?.writeSnapshot(sessionId, content);
@@ -710,24 +759,19 @@ export const App: React.FC = () => {
     let failed = 0;
     await Promise.all(
       restored.map(async (session) => {
-        const size = terminalBridgeRef.current?.getSize(session.id);
-        const cols = size?.cols ?? 80;
-        const rows = size?.rows ?? 24;
+        const job = connectJobsRef.current.get(session.id);
         try {
+          if (session.host && job) {
+            await connectTab(session, session.host, job, { automatic: true });
+            // Still there if the user has cancelled it.
+            if (connectJobsRef.current.get(session.id) === job) endConnectJob(session.id);
+            return;
+          }
           if (session.type === 'local') {
+            const { cols, rows } = terminalSize(session.id);
             await api.connectLocalTerm(session.id, cols, rows, { shellIntegration: settings.shellIntegration });
-          } else if (session.type === 'serial' && session.serialConfig) {
+          } else if (session.serialConfig) {
             await api.connectSerial(session.id, session.serialConfig);
-          } else if (session.host) {
-            if (findMissingPassword(session.host, loadedHosts)) {
-              terminalBridgeRef.current?.writeNotice(
-                session.id,
-                'Passwort erforderlich – „Neu verbinden“ klicken, um die Sitzung zu öffnen.',
-                'warning'
-              );
-              return;
-            }
-            await api.connectSSH(session.id, session.host, cols, rows);
           }
           if (!sessionsRef.current.some((s) => s.id === session.id)) {
             disconnectSessionBackend(session);
@@ -738,8 +782,13 @@ export const App: React.FC = () => {
           );
         } catch (err: unknown) {
           if (!sessionsRef.current.some((s) => s.id === session.id)) return;
-          failed += 1;
           const message = err instanceof Error ? err.message : String(err);
+          if (isLoginRequired(message)) {
+            waitForLogin(session.id);
+            return;
+          }
+          endConnectJob(session.id);
+          failed += 1;
           terminalBridgeRef.current?.writeNotice(
             session.id,
             `Wiederherstellung fehlgeschlagen: ${message} – „Neu verbinden“ für einen weiteren Versuch.`,
@@ -774,18 +823,31 @@ export const App: React.FC = () => {
     };
   }, []);
 
-  // Auto-reconnect: retry at once when the network returns; drop timers on unmount.
+  // Tabs that wait go on as soon as the network is back or the user has logged in; drop timers on unmount.
   useEffect(() => {
-    const jobs = reconnectJobsRef.current;
+    const jobs = connectJobsRef.current;
     const handleOnline = () => {
-      for (const [sessionId, job] of Array.from(jobs)) {
-        if (!job.inFlight) void runReconnectAttempt(sessionId);
+      for (const [sessionId, { state }] of Array.from(jobs)) {
+        if (state.phase === 'waiting' || state.phase === 'offline') void runReconnectAttempt(sessionId, state.attempt);
       }
     };
     window.addEventListener('online', handleOnline);
+    const unsubscribeLogin = window.electronAPI?.onLoginSucceeded(() => {
+      for (const session of sessionsRef.current) {
+        if (session.host && jobs.get(session.id)?.state.phase === 'login') void retryAfterLogin(session, session.host);
+      }
+    });
+    const unsubscribeHint = window.electronAPI?.onSSHHint(({ sessionId, text }) => {
+      const job = jobs.get(sessionId);
+      if (job?.state.phase !== 'connecting') return;
+      job.state = { phase: 'connecting', hint: text };
+      publishConnectionStates();
+    });
     return () => {
       window.removeEventListener('online', handleOnline);
-      jobs.forEach((job) => clearTimeout(job.timer ?? undefined));
+      unsubscribeLogin?.();
+      unsubscribeHint?.();
+      jobs.forEach((job) => clearTimeout(job.timer));
       jobs.clear();
     };
   }, []);
@@ -814,40 +876,20 @@ export const App: React.FC = () => {
     return () => window.removeEventListener('beforeunload', handleBeforeUnload);
   }, []);
 
-  // Port-forward status toasts: at most one per forward and state per connection.
+  // Tunnels belong to the main process; the user hears about their failures.
   useEffect(() => {
-    const unsubscribe = window.electronAPI?.onSSHForwardStatus?.((event) => {
-      const session = sessionsRef.current.find((s) => s.id === event.sessionId);
-      if (!session) return;
-      const shown = forwardToastsRef.current.get(event.sessionId) ?? new Set<string>();
-      const key = `${event.forwardId}:${event.state}`;
-      if (shown.has(key)) return;
-      shown.add(key);
-      forwardToastsRef.current.set(event.sessionId, shown);
-      const forward = session.host?.portForwards?.find((f) => f.id === event.forwardId);
-      let label = 'Portweiterleitung';
-      if (forward) {
-        const bind =
-          forward.bindAddress && forward.bindAddress !== '127.0.0.1'
-            ? `${forward.bindAddress}:${forward.bindPort}`
-            : String(forward.bindPort);
-        label =
-          forward.type === 'dynamic'
-            ? `-D ${bind} (SOCKS5)`
-            : `${forward.type === 'local' ? '-L' : '-R'} ${bind} → ${forward.targetHost ?? '?'}:${forward.targetPort ?? '?'}`;
-      }
-      if (event.state === 'error') {
-        showToast(
-          `Weiterleitung fehlgeschlagen (${label})${event.message ? `: ${event.message}` : ''}`,
-          'error',
-          8000
-        );
-      } else {
-        showToast(`Weiterleitung aktiv: ${label}`, 'info', 3000);
-      }
-    });
-    return () => unsubscribe?.();
+    const api = window.electronAPI;
+    if (!api) return;
+    const notices = new TunnelNotices();
+    const show = (next: TunnelState[]) => {
+      setTunnels(next);
+      for (const { text, type } of notices.update(next)) showToast(text, type, 8000);
+    };
+    const unsubscribe = api.onTunnelsChanged(show);
+    void api.listTunnels().then(show);
+    return unsubscribe;
   }, []);
+
   // Remember the sidebar state across launches
   useEffect(() => {
     try {
@@ -897,6 +939,21 @@ export const App: React.FC = () => {
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
   }, [currentTab, activeSessionId, sessions]);
+
+  // Tunnels
+  const handleStartTunnel = async (hostId: string) => {
+    const api = window.electronAPI;
+    const host = hosts.find((h) => h.id === hostId);
+    if (!api || !host) return;
+    try {
+      await withCredentials(host, (current) => api.startTunnel(current));
+    } catch (err: unknown) {
+      const message = err instanceof Error ? err.message : String(err);
+      showToast(`Tunnel zu „${host.label || host.hostname}“ konnte nicht gestartet werden: ${message}`, 'error', 8000);
+    }
+  };
+
+  const handleStopTunnel = (hostId: string) => void window.electronAPI?.stopTunnel(hostId);
 
   // SFTP & SCP
   const handleOpenSFTP = (host: SSHHost, path?: string) => {
@@ -973,7 +1030,11 @@ export const App: React.FC = () => {
         }}
         onOpenSerialModal={() => setIsSerialModalOpen(true)}
         isCollapsed={isSidebarCollapsed}
-        onToggleCollapse={() => setIsSidebarCollapsed((prev) => !prev)}
+        onCollapse={() => {
+          setIsSidebarCollapsed(true);
+          // The button in the sidebar disappears with the focus.
+          sidebarToggleRef.current?.focus();
+        }}
         onOpenAppearance={() => setIsAppearanceOpen(true)}
       />
       {/* Main Content Area */}
@@ -982,7 +1043,11 @@ export const App: React.FC = () => {
         <header className="h-10 shrink-0 border-b border-zinc-800/80 bg-zinc-900/40 flex items-center justify-between px-5 titlebar-drag-region select-none">
           <div className="flex items-center gap-2 text-xs">
             <button
+              ref={sidebarToggleRef}
               onClick={() => setIsSidebarCollapsed((prev) => !prev)}
+              aria-label={isSidebarCollapsed ? 'Seitenleiste ausklappen' : 'Seitenleiste einklappen'}
+              aria-expanded={!isSidebarCollapsed}
+              aria-controls="main-navigation"
               className="p-1 rounded-lg hover:bg-zinc-800 text-zinc-400 hover:text-zinc-200 transition-colors no-drag cursor-pointer mr-1"
               title={isSidebarCollapsed ? 'Seitenleiste ausklappen (⌘B)' : 'Seitenleiste einklappen (⌘B)'}
             >
@@ -1045,6 +1110,9 @@ export const App: React.FC = () => {
                 onOpenSCP={handleOpenSCP}
                 onImportSshConfig={handleImportSshConfig}
                 onOpenSerialModal={() => setIsSerialModalOpen(true)}
+                tunnels={tunnels}
+                onStartTunnel={handleStartTunnel}
+                onStopTunnel={handleStopTunnel}
               />
             </ErrorBoundary>
           </div>
@@ -1067,10 +1135,11 @@ export const App: React.FC = () => {
                 onOpenNewHostModal={() => openNewHostModal(true)}
                 onOpenSerialConnectModal={() => setIsSerialModalOpen(true)}
                 onOpenSFTPForHost={handleOpenSFTP}
-                reconnectStates={reconnectStates}
-                onCancelAutoReconnect={handleCancelAutoReconnect}
+                connectionStates={connectionStates}
+                onCancelConnect={handleCancelConnect}
                 terminalBridgeRef={terminalBridgeRef}
                 isVisible={currentTab === 'terminal'}
+                isCovered={!!loginDialog}
                 terminalTheme={terminalTheme}
                 onOpenAppearance={() => setIsAppearanceOpen(true)}
                 onShowTerminal={() => setCurrentTab('terminal')}
@@ -1083,7 +1152,7 @@ export const App: React.FC = () => {
               <SFTPExplorer
                 hosts={hosts}
                 isActive={currentTab === 'sftp'}
-                selectedHost={sftpSelectedHost || (hosts[0] || null)}
+                selectedHost={sftpSelectedHost}
                 requestedPath={sftpPathRequest}
                 onSelectHost={setSftpSelectedHost}
                 withCredentials={withCredentials}
@@ -1103,8 +1172,9 @@ export const App: React.FC = () => {
             <ErrorBoundary area="SCP-Übertragung">
               <SCPBuilder
                 hosts={hosts}
-                preselectedHost={scpPreselectedHost || (hosts[0] || null)}
+                preselectedHost={scpPreselectedHost}
                 onExecuteSCP={handleExecuteSCP}
+                withCredentials={withCredentials}
               />
             </ErrorBoundary>
           </div>
@@ -1126,13 +1196,13 @@ export const App: React.FC = () => {
         {(() => {
           const activeSession = sessions.find((s) => s.id === activeSessionId);
           return (
-            <footer className="h-6 shrink-0 bg-zinc-900 border-t border-zinc-800 flex items-center justify-between px-3 text-[11px] font-mono text-zinc-400 select-none z-10">
+            <footer className="h-6 shrink-0 bg-zinc-900 border-t border-zinc-800 flex items-center justify-between px-3 text-[11px] font-mono text-zinc-400 select-none">
               <div className="flex items-center gap-2.5 truncate max-w-[65%]">
                 {activeSession ? (
                   <div className="flex items-center gap-2 truncate">
                     <span
                       className={`w-2 h-2 rounded-full shrink-0 ${
-                        activeSession.connected ? 'bg-emerald-500' : 'bg-red-500'
+                        activeSession.connected ? 'bg-emerald-500' : connectionStates[activeSession.id] ? 'bg-amber-400' : 'bg-red-500'
                       }`}
                     />
                     <span className="font-semibold text-zinc-200 shrink-0">
@@ -1178,24 +1248,33 @@ export const App: React.FC = () => {
               </div>
 
               <div className="flex items-center gap-3 text-zinc-500 text-[10px] shrink-0">
-                {currentTab === 'terminal' && activeSession && (
+                {tunnels.length > 0 && (
                   <>
+                    <TunnelIndicator tunnels={tunnels} onStart={handleStartTunnel} onStop={handleStopTunnel} />
+                    <span className="text-zinc-700">|</span>
+                  </>
+                )}
+                {/* In a small window the session on the left needs the space. */}
+                {currentTab === 'terminal' && activeSession && (
+                  <span className="flex items-center gap-3 max-[1100px]:hidden">
                     <span className="text-zinc-400">UTF-8</span>
                     <span className="text-zinc-700">|</span>
                     <span className="text-zinc-400">LF</span>
                     <span className="text-zinc-700">|</span>
-                  </>
+                  </span>
                 )}
                 <span className="text-zinc-400">Wayterm v{appVersion}</span>
-                <span className="text-zinc-700">|</span>
-                <span>macOS arm64</span>
+                <span className="flex items-center gap-3 max-[1100px]:hidden">
+                  <span className="text-zinc-700">|</span>
+                  <span>macOS arm64</span>
+                </span>
               </div>
             </footer>
           );
         })()}
       </div>
 
-      {credentialPrompt}
+      {loginDialog}
 
       {/* Serial Connection Configuration Modal */}
       <ErrorBoundary area="Serielle Verbindung" variant="overlay">

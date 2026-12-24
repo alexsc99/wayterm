@@ -1,16 +1,20 @@
 import { ClientChannel } from 'ssh2';
 import { BrowserWindow } from 'electron';
-import { PortForwardStatusEvent, SSHHost } from '../../src/types';
-import { HostKeyVerifier } from './HostKeyVerifier';
+import { SSHConnectOptions, SSHConnectResult, SSHHost } from '../../src/types';
 import { FlowController } from './FlowControl';
 import { sessionLog } from './SessionLogService';
-import { connectSsh, HostResolver, SshLink } from './SshConnection';
-import { PortForwardSet } from './PortForwardService';
+import { isRefusedChannel } from './SshConnection';
+import { SshLink, SshLinks } from './SshLinks';
 import { remoteBootstrapCommand } from './shellIntegration';
+
+// Missing in the type definitions.
+declare module 'ssh2' {
+  interface ShellOptions { agentForward?: boolean }
+  interface ExecOptions { agentForward?: boolean }
+}
 
 interface ActiveSession {
   link: SshLink;
-  forwards: PortForwardSet;
   stream: ClientChannel;
   window: BrowserWindow;
   onDestroyed: () => void;
@@ -27,11 +31,18 @@ interface ActiveSession {
 const MAX_BUFFER_BYTES = 16384; // 16KB max micro-batch buffer
 const BATCH_WINDOW_MS = 10;     // 10ms micro-batch window (8ms-12ms)
 
+/** Explains the errors of ssh2 for a server that lets the user in, but not into a terminal. */
+function describeRefusal(error: Error, { portForwards }: SSHHost): Error {
+  if (error.message === 'Unable to exec') {
+    return new Error('Der Server führt keine Befehle aus. Die Shell-Integration braucht das, du kannst sie in den Einstellungen des Hosts ausschalten.');
+  }
+  if (!isRefusedChannel(error) && !/^Unable to (request a pseudo-terminal|open shell)/.test(error.message)) return error;
+  const tunnelHint = portForwards?.length ? ' Weiterleitungen kannst du über „Tunnel“ auf der Host-Karte starten.' : '';
+  return new Error(`Der Server erlaubt keine Terminal-Sitzung.${tunnelHint}`);
+}
+
 export class SSHService {
-  constructor(
-    private readonly hostKeyVerifier: HostKeyVerifier,
-    private readonly resolveHosts: HostResolver,
-  ) {}
+  constructor(private readonly links: SshLinks) {}
 
   private sessions = new Map<string, ActiveSession>();
   private pending = new Map<string, () => void>();
@@ -73,21 +84,23 @@ export class SSHService {
       // Ignore stream closing errors
     }
 
-    session.forwards.close();
+    // Also takes the ssh-agent away from the server, even if the end of a paused stream is never reported.
     session.link.close();
 
     if (emitClosed && !session.window.isDestroyed() && !session.window.webContents.isDestroyed()) {
       session.window.webContents.send('ssh:closed', { sessionId, exitCode: session.exitCode() });
     }
   }
+
+  /** `link` is the connection of the terminal; whoever wants to use it longer needs `another()`. */
   public async connect(
     sessionId: string,
     host: SSHHost,
     cols: number,
     rows: number,
     window: BrowserWindow,
-    options: { cwd?: string } = {}
-  ): Promise<boolean> {
+    { cwd, automatic, neededUserBefore }: SSHConnectOptions = {}
+  ): Promise<SSHConnectResult & { link: SshLink }> {
     this.disconnect(sessionId);
 
     const controller = new AbortController();
@@ -103,60 +116,52 @@ export class SSHService {
     this.pending.set(sessionId, cancel);
     window.webContents.once('destroyed', onDestroyed);
 
-    let link: SshLink | null = null;
     try {
-      link = await connectSsh(host, {
-        hostKeyVerifier: this.hostKeyVerifier,
-        resolveHosts: this.resolveHosts,
-        signal: controller.signal,
-        isActive: windowAlive,
-        agentForward: host.agentForwarding === true,
-      });
-      const { client } = link;
-      const dims = this.pendingDimensions.get(sessionId) || { cols: cols || 80, rows: rows || 24 };
-      this.pendingDimensions.delete(sessionId);
-
-      const { promise: shellReady, resolve: resolveShell, reject: rejectShell } = Promise.withResolvers<ClientChannel>();
-      const onAbort = (): void => rejectShell(new Error('SSH-Verbindung wurde abgebrochen.'));
-      const onEarlyClose = (): void => rejectShell(new Error('SSH-Verbindung wurde vor dem Öffnen der Shell geschlossen.'));
-      controller.signal.addEventListener('abort', onAbort, { once: true });
-      client.once('close', onEarlyClose);
-      if (controller.signal.aborted) onAbort();
-      const pty = { term: 'xterm-256color', cols: dims.cols, rows: dims.rows };
       let exitCode: number | undefined;
-      const onChannel = (err: Error | undefined, channel: ClientChannel): void => {
-        if (err) {
-          rejectShell(err);
-          return;
+      let forwardsAgent = host.agentForwarding === true;
+      let notice: string | undefined;
+      const { link, session: stream } = await this.links.openSession<ClientChannel>(
+        host,
+        {
+          automatic,
+          neededUserBefore,
+          signal: controller.signal,
+          onHint: (text) => {
+            if (windowAlive()) window.webContents.send('ssh:hint', { sessionId, text });
+          },
+        },
+        (client, done) => {
+          const dims = this.pendingDimensions.get(sessionId) || { cols: cols || 80, rows: rows || 24 };
+          const pty = { term: 'xterm-256color', cols: dims.cols, rows: dims.rows };
+          const open = (): void => {
+            const onChannel = (error: Error | undefined, channel: ClientChannel): void => {
+              if (forwardsAgent && error?.message === 'Unable to request agent forwarding') {
+                forwardsAgent = false;
+                notice = 'Der Server erlaubt keine Agent-Weiterleitung.';
+                open();
+                return;
+              }
+              // Attached right away: a shell that ends at once may already have sent its status.
+              channel?.once('exit', (code: number | null) => {
+                exitCode = code ?? undefined;
+              });
+              done(error, channel);
+            };
+            // Shell integration needs control over the startup files, which only an exec channel offers.
+            if (host.shellIntegration) {
+              client.exec(remoteBootstrapCommand(cwd?.startsWith('/') ? cwd : undefined), { pty, agentForward: forwardsAgent }, onChannel);
+            } else {
+              client.shell(pty, { agentForward: forwardsAgent }, onChannel);
+            }
+          };
+          open();
         }
-        // Attached right away: a shell that ends at once may already have sent its status.
-        channel.once('exit', (code: number | null) => {
-          exitCode = code ?? undefined;
-        });
-        resolveShell(channel);
-      };
-      // Shell integration needs control over the startup files, which only an exec channel offers.
-      if (host.shellIntegration) {
-        const cwd = typeof options.cwd === 'string' && options.cwd.startsWith('/') ? options.cwd : undefined;
-        client.exec(remoteBootstrapCommand(cwd), { pty }, onChannel);
-      } else {
-        client.shell(pty, onChannel);
-      }
-      let stream: ClientChannel;
-      try {
-        stream = await shellReady;
-      } finally {
-        controller.signal.removeEventListener('abort', onAbort);
-        client.removeListener('close', onEarlyClose);
-      }
-      if (controller.signal.aborted || !windowAlive()) throw new Error('SSH-Verbindung wurde abgebrochen.');
+      );
+      if (forwardsAgent) link.forwardAgent();
 
       if (this.pending.get(sessionId) === cancel) this.pending.delete(sessionId);
       const active: ActiveSession = {
         link,
-        forwards: new PortForwardSet(sessionId, client, host.portForwards || [], (event: PortForwardStatusEvent) => {
-          if (windowAlive()) window.webContents.send('ssh:forwardStatus', event);
-        }),
         stream,
         window,
         onDestroyed,
@@ -215,14 +220,9 @@ export class SSHService {
       stream.on('error', () => this.cleanupSession(sessionId, true, active));
       stream.on('end', () => active.flush());
       stream.on('close', () => this.cleanupSession(sessionId, true, active));
-      client.on('error', () => this.cleanupSession(sessionId, true, active));
-      client.on('close', () => this.cleanupSession(sessionId, true, active));
-
-      // Forward failures are reported per forward and never fail the terminal session.
-      active.forwards.start();
-      return true;
+      link.onLost(() => this.cleanupSession(sessionId, true, active));
+      return { neededUser: link.neededUser, notice, link };
     } catch (error) {
-      link?.close();
       if (this.pending.get(sessionId) === cancel) {
         this.pending.delete(sessionId);
         this.pendingDimensions.delete(sessionId);
@@ -232,7 +232,7 @@ export class SSHService {
       } catch {
         // Ignore listener removal errors
       }
-      throw error;
+      throw describeRefusal(error as Error, host);
     }
   }
 

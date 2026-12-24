@@ -162,7 +162,7 @@ public final class AppStore {
             case .key:
                 guard let id = hop.keyId, let file = try secrets.readString(Self.keyAccount(id)) else {
                     if hop.id == host.id { throw SSHError.missingKey }
-                    throw SSHError.jumpHost(hop.displayName, SSHError.missingKey.localizedDescription)
+                    throw SSHError.jumpHost(hop.displayName, .missingKey)
                 }
                 let passphrase = try secrets.readString(Self.passphraseAccount(id))
                 endpoint.privateKey = try await Self.parse(file, passphrase: passphrase)

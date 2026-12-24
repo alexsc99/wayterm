@@ -1,6 +1,7 @@
 import { BrowserWindow } from 'electron';
 import { TransferProgressEvent } from '../../../src/types';
 import { ActiveTransferControl } from './types';
+import { TRANSFER_CANCELLED } from '../../../src/utils/transferNotice';
 
 /** Tracks running transfers by id so the renderer can cancel them. */
 export class TransferRegistry {
@@ -10,7 +11,7 @@ export class TransferRegistry {
 
   public begin(transferId: string): ActiveTransferControl {
     if (this.cancelledTransfers.delete(transferId)) {
-      throw new Error('Übertragung abgebrochen');
+      throw new Error(TRANSFER_CANCELLED);
     }
     const control: ActiveTransferControl = {
       transferId,

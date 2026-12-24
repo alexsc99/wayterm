@@ -2,6 +2,7 @@ import fs from 'fs';
 import path from 'path';
 import os from 'os';
 import { ActiveTransferControl } from './types';
+import { TRANSFER_CANCELLED } from '../../../src/utils/transferNotice';
 
 interface LocalFileEntry {
   localPath: string;
@@ -38,10 +39,10 @@ export async function collectLocalTree(rootPath: string, control: ActiveTransfer
   let fileCount = 0;
 
   const walk = async (currentPath: string, relPath: string) => {
-    if (control.cancelled) throw new Error('Übertragung abgebrochen');
+    if (control.cancelled) throw new Error(TRANSFER_CANCELLED);
     const dirEntries = await fs.promises.readdir(currentPath, { withFileTypes: true });
     for (const entry of dirEntries) {
-      if (control.cancelled) throw new Error('Übertragung abgebrochen');
+      if (control.cancelled) throw new Error(TRANSFER_CANCELLED);
       if (entry.name === '.DS_Store' || entry.name === '.' || entry.name === '..') continue;
       const fullPath = path.join(currentPath, entry.name);
       const childRel = relPath ? path.posix.join(relPath, entry.name) : entry.name;

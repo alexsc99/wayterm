@@ -33,6 +33,7 @@ extension SimplePasswordDelegate: Sendable {}
 extension SimplePasswordDelegate: NIOSSHClientUserAuthenticationDelegate {
     public func nextAuthenticationType(
         availableMethods: NIOSSHAvailableUserAuthenticationMethods,
+        partialSuccess: Bool,
         nextChallengePromise: EventLoopPromise<NIOSSHUserAuthenticationOffer?>
     ) {
         if let authRequest = self.authRequest, availableMethods.contains(.password) {

@@ -33,9 +33,29 @@ public protocol NIOSSHClientUserAuthenticationDelegate {
     ///
     /// - parameters:
     ///     - availableMethods: The authentication methods the server is willing to accept.
+    ///     - partialSuccess: Wayterm: the last offer was accepted, but the server wants another one as well.
     ///     - nextChallengePromise: An `EventLoopPromise` to be fulfilled with the next authentication offer.
     func nextAuthenticationType(
         availableMethods: NIOSSHAvailableUserAuthenticationMethods,
+        partialSuccess: Bool,
         nextChallengePromise: EventLoopPromise<NIOSSHUserAuthenticationOffer?>
     )
+
+    /// Wayterm: the server asks something after an offer of `.keyboardInteractive`. The response needs one
+    /// string per prompt; failing the promise ends the connection.
+    func respond(
+        to challenge: NIOSSHKeyboardInteractiveChallenge,
+        responsePromise: EventLoopPromise<[String]>
+    )
+}
+
+extension NIOSSHClientUserAuthenticationDelegate {
+    public func respond(
+        to challenge: NIOSSHKeyboardInteractiveChallenge,
+        responsePromise: EventLoopPromise<[String]>
+    ) {
+        responsePromise.fail(
+            NIOSSHError.protocolViolation(protocolName: "userauth", violation: "no answers for keyboard-interactive")
+        )
+    }
 }

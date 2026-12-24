@@ -4,7 +4,7 @@ import path from 'path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { HostStore } from '../electron/services/HostStore';
 import type { SSHConfigHost, SSHHost } from '../src/types';
-import { describeImport, selectNewHosts } from '../src/utils/sshConfigImport';
+import { completeProxyCommands, describeImport, selectNewHosts } from '../src/utils/sshConfigImport';
 import { testHost } from './helpers/sshTestServer';
 
 const userData = vi.hoisted(() => ({ dir: '' }));
@@ -94,13 +94,79 @@ describe('reading ~/.ssh/config', () => {
 
   it('reports what it cannot take over', () => {
     const entries = readConfig(
-      'Host web\n  ProxyCommand nc -X 5 -x proxy:1080 %h %p\nHost db\n  ProxyJump %r@gw\nHost ok\n  ProxyJump web\n'
+      'Host web\n  ProxyCommand nc -F %h %p\n  ProxyUseFdpass yes\nHost db\n  ProxyJump %r@gw\nHost ok\n  ProxyJump web\n'
     );
     expect(entries.map(({ host, unsupportedProxy }) => [host.label, unsupportedProxy])).toEqual([
-      ['web', 'ProxyCommand nc -X 5 -x proxy:1080 %h %p'],
+      ['web', 'ProxyCommand nc -F %h %p (ProxyUseFdpass)'],
       ['db', 'ProxyJump %r@gw'],
       ['ok', undefined],
     ]);
+  });
+});
+
+describe('ProxyCommand in ~/.ssh/config', () => {
+  const commandOf = (config: string, label = 'web') =>
+    readConfig(config).find(({ host }) => host.label === label)!.host.proxyCommand;
+
+  // Checked with `ssh -G`: the rest of the line belongs to the shell.
+  it.each([
+    ['ProxyCommand nc -X 5 -x proxy:1080 %h %p', 'nc -X 5 -x proxy:1080 %h %p'],
+    ['proxycommand = sh -c "nc %h %p" # kein Kommentar', 'sh -c "nc %h %p" # kein Kommentar'],
+    ['ProxyCommand\t"/Pfad mit Leerzeichen/proxy" %h', '"/Pfad mit Leerzeichen/proxy" %h'],
+    ['ProxyCommand aws ssm start-session --target %h --parameters "portNumber=%p"  \r', 'aws ssm start-session --target %h --parameters "portNumber=%p"'],
+  ])('is taken over as it is: %s', (line, command) => {
+    expect(commandOf(`Host web\n  ${line}\n`)).toBe(command);
+  });
+
+  it('gets the name of the entry for %n, the rest is replaced when connecting', () => {
+    const [{ host }] = readConfig('Host web\n  HostName %h.example.com\n  ProxyCommand proxy %n %h:%p 100%%n\n');
+    expect(host).toMatchObject({ hostname: 'web.example.com', proxyCommand: 'proxy web %h:%p 100%%n' });
+  });
+
+  it('is left out if that name would run a command of its own', () => {
+    const [{ host, unsupportedProxy }] = readConfig('Host web$(id)\n  ProxyCommand proxy %n %p\n');
+    expect([host.proxyCommand, unsupportedProxy]).toEqual([undefined, 'ProxyCommand proxy %n %p']);
+    expect(commandOf('Host web$(id)\n  ProxyCommand proxy %h %%n\n', 'web$(id)')).toBe('proxy %h %%n');
+  });
+
+  it.each([
+    ['ProxyCommand nc a\n  ProxyCommand nc b', 'nc a', false],
+    ['ProxyCommand nc a\n  ProxyJump gw', 'nc a', false],
+    ['ProxyJump gw\n  ProxyCommand nc a', undefined, true],
+    ['ProxyCommand none\n  ProxyJump gw', undefined, false],
+    ['ProxyCommand NONE\nHost *\n  ProxyCommand nc a', undefined, false],
+    ['ProxyJump none\nHost *\n  ProxyCommand nc a', 'nc a', false],
+  ])('competes with ProxyJump like in ssh: %s', (settings, command, hasJumpHost) => {
+    const [{ host }] = readConfig(`Host web\n  ${settings}\n`);
+    expect([host.proxyCommand, host.jumpHostId !== undefined]).toEqual([command, hasJumpHost]);
+  });
+
+  it('belongs to the jump host if that one has it', () => {
+    const entries = readConfig('Host web\n  ProxyJump gw\nHost gw\n  ProxyCommand cloudflared access ssh --hostname %h\n');
+    expect(describeRoute(entries, 'web')).toBe(`${me}@web:22 < ${me}@gw:22`);
+    expect(entries.map(({ host }) => host.proxyCommand)).toEqual([undefined, 'cloudflared access ssh --hostname %h']);
+  });
+
+  it('completes hosts that were imported without it before', () => {
+    const entries = readConfig('Host web\n  ProxyCommand nc %h %p\nHost eigen\n  ProxyCommand nc %h %p\nHost gesprungen\n  ProxyCommand nc %h %p\n');
+    const saved = [
+      testHost(22, { id: '1', label: 'web', hostname: 'web', agentForwarding: true }),
+      testHost(22, { id: '2', label: 'eigen', hostname: 'eigen', proxyCommand: 'anderer %h' }),
+      testHost(22, { id: '3', label: 'gesprungen', hostname: 'gesprungen', jumpHostId: '1' }),
+    ];
+    const completed = completeProxyCommands(entries, saved);
+    expect(completed).toEqual([{ ...saved[0], proxyCommand: 'nc %h %p' }]);
+    expect(describeImport(selectNewHosts(entries, saved), completed)).toBe('Proxy-Befehl ergänzt bei: web.');
+    expect(completeProxyCommands(entries, [completed[0], saved[1], saved[2]])).toEqual([]);
+  });
+
+  it('is only saved without a jump host and never as none', () => {
+    fs.mkdirSync(userData.dir);
+    const save = (overrides: Partial<SSHHost>) =>
+      new HostStore().saveHost(testHost(22, { id: 'x', password: undefined, ...overrides })).find(({ id }) => id === 'x')!.proxyCommand;
+    expect(save({ proxyCommand: '  nc %h %p ' })).toBe('nc %h %p');
+    expect(save({ proxyCommand: 'None' })).toBeUndefined();
+    expect(save({ proxyCommand: 'nc %h %p', jumpHostId: 'sprung' })).toBeUndefined();
   });
 });
 
@@ -132,11 +198,13 @@ describe('importing into the saved hosts', () => {
       'Host admin\n  HostName srv\n  User root\nHost deploy\n  HostName srv\n  User deploy\nHost alt\n  HostName srv\n  User root\n  Port 2222\nHost doppelt\n  HostName srv\n  User root\n'
     );
     expect(selectNewHosts(entries, []).map((entry) => entry.host.label)).toEqual(['admin', 'deploy', 'alt']);
+    const proxied = readConfig('Host a b c\n  HostName srv\n  ProxyCommand nc %n\nHost d\n  HostName srv\n  ProxyCommand nc a\n');
+    expect(selectNewHosts(proxied, []).map((entry) => entry.host.label)).toEqual(['a', 'b', 'c']);
   });
 
   it('tells which hosts were created without their proxy', () => {
-    const entries = readConfig('Host web\n  ProxyCommand nc %h %p\nHost db\n');
-    expect(describeImport(selectNewHosts(entries, []))).toMatch(/^2 neue Hosts [^]*• web: ProxyCommand nc %h %p/);
+    const entries = readConfig('Host web\n  ProxyJump %r@gw\nHost db\n');
+    expect(describeImport(selectNewHosts(entries, []))).toMatch(/^2 neue Hosts [^]*• web: ProxyJump %r@gw/);
     expect(describeImport(entries.slice(1))).toBe('1 neuer Host aus ~/.ssh/config importiert.');
     expect(describeImport([])).toBe('Alle Hosts aus ~/.ssh/config sind bereits vorhanden.');
   });

@@ -27,13 +27,22 @@ export interface SessionMeta {
   shellIntegration?: boolean;
 }
 
+/** Automatic reconnection after a loss. */
 export interface SessionReconnectState {
   /** 1-based number of the pending/running attempt. */
   attempt: number;
   maxAttempts: number;
-  phase: 'waiting' | 'connecting' | 'offline';
+  phase: 'waiting' | 'retrying' | 'offline';
   delaySeconds?: number;
 }
+
+/** What is happening to a session that is not connected; one without a state is given up. */
+export type SessionConnectionState =
+  /** Somebody waits for this attempt. `hint`: what else it may need. */
+  | { phase: 'connecting'; hint?: string }
+  /** Only the user can log in. */
+  | { phase: 'login' }
+  | SessionReconnectState;
 
 export type SplitLayout = 'single' | 'columns' | 'rows' | 'columns3' | 'grid';
 /** Row-major pane index within the layout grid. */
@@ -87,6 +96,6 @@ export interface TerminalInstance {
 export const describeReconnect = (state: SessionReconnectState) =>
   state.phase === 'offline'
     ? 'Kein Netzwerk – warte auf Verbindung …'
-    : state.phase === 'connecting'
+    : state.phase === 'retrying'
       ? `Verbinde neu … (Versuch ${state.attempt}/${state.maxAttempts})`
       : `Neuer Versuch in ${state.delaySeconds ?? 0} s (Versuch ${state.attempt}/${state.maxAttempts})`;

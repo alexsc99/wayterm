@@ -24,11 +24,12 @@ import {
 } from 'lucide-react';
 import { SFTPFileEditorModal } from './SFTPFileEditorModal';
 import { SFTPPathBar } from './SFTPPathBar';
-import { OverwriteConfirmModal, type OverwriteChoice } from './OverwriteConfirmModal';
-import type { WithCredentials } from '../hooks/useCredentialPrompt';
+import type { WithCredentials } from '../hooks/useLoginDialogs';
+import { useOverwritePrompt } from '../hooks/useOverwritePrompt';
 import { useVirtualRows } from '../hooks/useVirtualRows';
+import { isLoginCancelled, isLoginRequired, LOGIN_REQUIRED } from '../utils/credentials';
 import { parentPosixPath, resolvePathInput } from '../utils/posixPath';
-import { describeSkipped } from '../utils/transferNotice';
+import { describeSkipped, TRANSFER_CANCELLED } from '../utils/transferNotice';
 
 type TransferDirection = 'upload' | 'download';
 
@@ -41,6 +42,7 @@ interface SFTPExplorerProps {
   hosts: SSHHost[];
   /** Remote listing is only fetched while the SFTP tab is visible. */
   isActive: boolean;
+  /** Host chosen by the user. Until then the first one is shown, whose login must not ask for anything. */
   selectedHost: SSHHost | null;
   /** Remote directory to open for the host with `hostId` (new `nonce` = new request). */
   requestedPath?: { hostId: string; path: string; nonce: number } | null;
@@ -52,7 +54,7 @@ interface SFTPExplorerProps {
 
 export const SFTPExplorer: React.FC<SFTPExplorerProps> = ({
   hosts,
-  selectedHost,
+  selectedHost: chosenHost,
   requestedPath,
   isActive,
   onSelectHost,
@@ -60,6 +62,8 @@ export const SFTPExplorer: React.FC<SFTPExplorerProps> = ({
   onOpenTerminal,
   onOpenSCP,
 }) => {
+  const selectedHost = chosenHost ?? hosts[0] ?? null;
+
   // Local state
   const [localPath, setLocalPath] = useState<string>('~');
   const [localFiles, setLocalFiles] = useState<LocalFileItem[]>([]);
@@ -106,18 +110,15 @@ export const SFTPExplorer: React.FC<SFTPExplorerProps> = ({
   const activeTransferIdRef = useRef<string | null>(null);
   // Set while the target is checked and the user is asked, so a second click does not ask twice
   const isPreparingTransferRef = useRef(false);
-  const [overwritePrompt, setOverwritePrompt] = useState<{
-    targetDirectory: string;
-    existingNames: string[];
-    newCount: number;
-    onChoose: (choice: OverwriteChoice) => void;
-  } | null>(null);
+  const { askOverwrite, overwritePrompt } = useOverwritePrompt();
 
   // Race condition protection for host switching and directory loads
   const fetchRequestIdRef = useRef<number>(0);
+  // Load that is under way in the main process
+  const loadIdRef = useRef<string>('');
   // Selected host completed by secrets the user entered; its listing is already loaded
   const authenticatedHostRef = useRef<SSHHost | null>(null);
-  // Selected host whose initial listing was deferred until the tab becomes active
+  // The initial listing is still to be loaded when the tab becomes active
   const pendingInitialLoadRef = useRef<boolean>(false);
 
   // Keep refs for callbacks
@@ -175,7 +176,7 @@ export const SFTPExplorer: React.FC<SFTPExplorerProps> = ({
       });
 
       const cleanup = window.electronAPI.onTransferProgress((data) => {
-        if (!activeTransferIdRef.current || data.transferId === activeTransferIdRef.current) {
+        if (data.transferId === activeTransferIdRef.current) {
           setTransferProgress(data.percent);
           if (data.currentFile !== undefined) {
             setTransferCurrentFile(data.currentFile);
@@ -200,6 +201,9 @@ export const SFTPExplorer: React.FC<SFTPExplorerProps> = ({
     authenticatedHostRef.current = null;
     if (isAlreadyLoaded) return;
     fetchRequestIdRef.current += 1;
+    // Its login could still ask for something
+    void window.electronAPI?.cancelTransfer(loadIdRef.current);
+    loadIdRef.current = '';
     setRemoteFiles([]);
     setRemotePath('.');
     setSelectedRemote(null);
@@ -214,7 +218,7 @@ export const SFTPExplorer: React.FC<SFTPExplorerProps> = ({
     pendingInitialLoadRef.current = false;
     if (!selectedHost) return;
     if (isActive) {
-      loadRemoteFiles(selectedHost, '.');
+      loadRemoteFiles(selectedHost, '.', !chosenHost);
     } else {
       pendingInitialLoadRef.current = true;
     }
@@ -223,14 +227,12 @@ export const SFTPExplorer: React.FC<SFTPExplorerProps> = ({
   // On activation, run the deferred initial load; already loaded listings are kept
   useEffect(() => {
     if (!isActive || !pendingInitialLoadRef.current || !hostRef.current) return;
-    pendingInitialLoadRef.current = false;
-    loadRemoteFiles(hostRef.current, '.');
+    loadRemoteFiles(hostRef.current, '.', !chosenHost);
   }, [isActive]);
 
   // Runs after the host reset above, so its newer request id wins over the initial '.' listing.
   useEffect(() => {
     if (!requestedPath || !selectedHost || selectedHost.id !== requestedPath.hostId) return;
-    pendingInitialLoadRef.current = false;
     loadRemoteFiles(selectedHost, requestedPath.path);
   }, [requestedPath?.nonce]);
 
@@ -252,35 +254,46 @@ export const SFTPExplorer: React.FC<SFTPExplorerProps> = ({
       });
     }
   };
-  const loadRemoteFiles = async (host: SSHHost, dir: string) => {
+  /** `isAutomatic`: the user did not ask for it, so no login dialog may open. */
+  const loadRemoteFiles = async (host: SSHHost, dir: string, isAutomatic = false) => {
     const api = window.electronAPI;
     if (!api) return;
-    const requestId = ++fetchRequestIdRef.current;
-    const isCurrent = () => requestId === fetchRequestIdRef.current;
+    const fetchId = ++fetchRequestIdRef.current;
+    const isCurrent = () => fetchId === fetchRequestIdRef.current;
+    const requestId = `list_${Date.now()}_${fetchId}`;
+    const formerId = loadIdRef.current;
+    loadIdRef.current = requestId;
 
+    pendingInitialLoadRef.current = false;
     setLoadingRemote(true);
     setRemoteError(null);
     let target = dir;
+    const loadQuietly = async () => {
+      // First the listing, because it is the only request that can log in without asking
+      const items = await api.listSFTP(host, dir, { automatic: true, requestId });
+      target = await api.resolveSFTPPath(host, dir, requestId);
+      return { host, items };
+    };
     try {
-      const listing = await withCredentials(host, async (current) => {
+      const loading = isAutomatic ? loadQuietly() : withCredentials(host, async (current) => {
         try {
           if (!isCurrent()) return null;
           // Absolute path instead of `.` / `..`, so navigation is not confined to the start directory
-          target = await api.resolveSFTPPath(current, dir);
+          target = await api.resolveSFTPPath(current, dir, requestId);
           if (!isCurrent()) return null;
-          return { host: current, items: await api.listSFTP(current, target) };
+          return { host: current, items: await api.listSFTP(current, target, { requestId }) };
         } catch (err: unknown) {
           // Nobody waits for this login any more, so it must not ask for a password.
           if (!isCurrent()) return null;
           throw err;
         }
       });
+      // Not before: a login that both need goes on as long as somebody waits for it
+      void api.cancelTransfer(formerId);
+      const listing = await loading;
       if (!isCurrent()) return;
-      if (!listing) {
-        setRemoteError('Anmeldung abgebrochen.');
-        setRemoteFiles([]);
-        return;
-      }
+      // Cancelled by the user: the same situation as after an automatic attempt that would have had to ask
+      if (!listing) throw new Error(LOGIN_REQUIRED);
       if (listing.host !== host) {
         authenticatedHostRef.current = listing.host;
         onSelectHost(listing.host);
@@ -305,8 +318,15 @@ export const SFTPExplorer: React.FC<SFTPExplorerProps> = ({
       const msg = err instanceof Error ? err.message : String(err);
       setRemoteError(target.startsWith('/') ? `${target}: ${msg}` : msg);
       setRemoteFiles([]);
+      if (isLoginRequired(msg)) {
+        // „Anmelden“ goes on with this directory
+        setRemotePath(target);
+        // By the next visit the user may have logged in elsewhere, or have chosen the host
+        pendingInitialLoadRef.current = isAutomatic;
+      }
     } finally {
       if (isCurrent()) {
+        loadIdRef.current = '';
         setLoadingRemote(false);
       }
     }
@@ -349,7 +369,7 @@ export const SFTPExplorer: React.FC<SFTPExplorerProps> = ({
       return await window.electronAPI.downloadSFTP(host, item.path, targetPath, transferId);
     } catch (err: unknown) {
       const msg = err instanceof Error ? err.message : String(err);
-      if (msg.toLowerCase().includes('abgebrochen') || msg.toLowerCase().includes('cancel')) {
+      if (msg === TRANSFER_CANCELLED || isLoginCancelled(msg)) {
         setBannerMessage({ type: 'info', text: `${verb} von "${item.name}" wurde abgebrochen.` });
       } else {
         setBannerMessage({ type: 'error', text: `${verb} fehlgeschlagen (${item.name}): ${msg}` });
@@ -369,28 +389,12 @@ export const SFTPExplorer: React.FC<SFTPExplorerProps> = ({
   const confirmOverwrite = async (
     items: TransferItem[],
     targetDirectory: string,
-    exists: (item: TransferItem) => Promise<boolean>
+    findExisting: (names: string[]) => Promise<string[]>
   ): Promise<TransferItem[]> => {
-    const existing = new Set<TransferItem>();
-    // In small groups: each check may need a channel of its own, and servers limit those.
-    for (let start = 0; start < items.length; start += 8) {
-      await Promise.all(
-        items.slice(start, start + 8).map(async (item) => {
-          if (await exists(item)) existing.add(item);
-        })
-      );
-    }
-    if (existing.size === 0) return items;
-    const newItems = items.filter((item) => !existing.has(item));
-    const choice = await new Promise<OverwriteChoice>((onChoose) =>
-      setOverwritePrompt({
-        targetDirectory,
-        existingNames: items.filter((item) => existing.has(item)).map((item) => item.name),
-        newCount: newItems.length,
-        onChoose,
-      })
-    );
-    setOverwritePrompt(null);
+    const existingNames = await findExisting(items.map(({ name }) => name));
+    if (existingNames.length === 0) return items;
+    const newItems = items.filter(({ name }) => !existingNames.includes(name));
+    const choice = await askOverwrite({ targetDirectory, existingNames, newCount: newItems.length });
     if (choice === 'cancel') return [];
     return choice === 'skip' ? newItems : items;
   };
@@ -408,8 +412,8 @@ export const SFTPExplorer: React.FC<SFTPExplorerProps> = ({
     let pending: TransferItem[];
     isPreparingTransferRef.current = true;
     try {
-      pending = await confirmOverwrite(items, targetDirectory, (item) =>
-        isUpload ? api.existsSFTP(host, targetOf(item)) : api.existsLocal(targetOf(item))
+      pending = await confirmOverwrite(items, targetDirectory, (names) =>
+        isUpload ? api.findExistingSFTP(host, targetDirectory, names) : api.findExistingLocal(targetDirectory, names)
       );
     } catch (err: unknown) {
       const msg = err instanceof Error ? err.message : String(err);
@@ -1009,6 +1013,17 @@ export const SFTPExplorer: React.FC<SFTPExplorerProps> = ({
               <div className="h-full flex items-center justify-center text-xs text-zinc-500">
                 Wähle oben einen Server aus, um dessen Dateien anzuzeigen.
               </div>
+            ) : remoteError && isLoginRequired(remoteError) ? (
+              <div className="h-full flex flex-col items-center justify-center gap-3 text-xs text-zinc-400">
+                <p>{LOGIN_REQUIRED}</p>
+                <button
+                  type="button"
+                  onClick={() => loadRemoteFiles(selectedHost, remotePath)}
+                  className="px-3 py-1.5 bg-emerald-600 hover:bg-emerald-500 text-white font-medium rounded-lg transition-colors"
+                >
+                  Anmelden
+                </button>
+              </div>
             ) : remoteError ? (
               remoteError.includes('SFTP-Subsystem') || remoteError.includes('subsystem: sftp') || remoteError.includes('sftp-server') ? (
                 <div className="h-full flex flex-col items-center justify-center p-5 text-center max-w-lg mx-auto">
@@ -1225,7 +1240,7 @@ export const SFTPExplorer: React.FC<SFTPExplorerProps> = ({
         </div>
       </div>
 
-      {overwritePrompt && <OverwriteConfirmModal {...overwritePrompt} />}
+      {overwritePrompt}
 
       {/* Delete Confirmation Modal */}
       {deleteConfirmItem && (

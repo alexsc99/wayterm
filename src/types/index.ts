@@ -11,14 +11,21 @@ export interface SSHHost {
   createdAt: number;
   /** ID of another saved host used as ProxyJump (its credentials are used for the hop). */
   jumpHostId?: string;
-  /** Entered secrets of jump hosts by host id, for a connection attempt only; never stored. */
-  jumpSecrets?: Record<string, Pick<SSHHost, 'password' | 'passphrase'>>;
+  /** Command whose input and output replace the TCP connection, like in ~/.ssh/config; not together with jumpHostId. */
+  proxyCommand?: string;
+  /** Entered secrets of jump hosts by host id; never stored. */
+  jumpSecrets?: Record<string, JumpSecrets>;
   /** Forward the local ssh-agent (SSH_AUTH_SOCK) to the server. */
   agentForwarding?: boolean;
-  /** Port forwards opened together with every terminal session to this host. */
+  /** Port forwards that start with the first terminal session to this host, or on request without one. */
   portForwards?: PortForward[];
   /** Start the remote shell with Wayterm's shell integration (OSC 7/133); opt-in, uses an exec channel. */
   shellIntegration?: boolean;
+}
+
+export interface JumpSecrets extends Pick<SSHHost, 'password' | 'passphrase'> {
+  /** Account and server they were entered for (`serverAddress`); no other one may get them. */
+  server: string;
 }
 
 /** Host read from ~/.ssh/config. */
@@ -43,11 +50,79 @@ export interface PortForward {
   targetPort?: number;
 }
 
-export interface PortForwardStatusEvent {
-  sessionId: string;
-  forwardId: string;
-  state: 'active' | 'error';
+export interface TunnelForwardState {
+  forward: PortForward;
+  state: 'starting' | 'active' | 'error';
+  /** Why the forward does not work. */
   message?: string;
+}
+
+/** Port forwards of one saved host. They belong to the main process and outlive tabs and windows. */
+export interface TunnelState {
+  hostId: string;
+  label: string;
+  /** `login`: the connection was lost, and only the user can bring it back. `failed`: no further attempts. */
+  status: 'connecting' | 'active' | 'retrying' | 'login' | 'failed';
+  /** Why there is no connection. */
+  message?: string;
+  forwards: TunnelForwardState[];
+}
+
+export interface LoginPrompt {
+  label: string;
+  /** False for secrets. */
+  echo: boolean;
+}
+
+/** Something that only the user can tell the server. All texts come from the server. */
+export interface LoginQuestion {
+  /** Everything but the labels, to be shown as the words of the server. */
+  serverText: string;
+  /** Empty if the server waits for something else, usually a confirmation on the phone. */
+  prompts: LoginPrompt[];
+  /** What the server has not accepted before: the typed answers, or these or the stored password. */
+  refused?: 'input' | 'passwordOrInput';
+}
+
+/** Dialog of one login. The main process decides what it shows, the renderer draws it. */
+export interface LoginDialogState {
+  id: number;
+  /** Counts the changes of the dialog; a reply to a former state is ignored. */
+  step: number;
+  host: Pick<SSHHost, 'label' | 'hostname' | 'port' | 'username'>;
+  /** Name of the target if `host` is a jump host on the way to it. */
+  targetLabel?: string;
+  /** Another login although a connection is open, because that one gives no further session. */
+  additional: boolean;
+  /** `ended`: the server has given up, the user can start again. */
+  phase: 'question' | 'waiting' | 'ended';
+  /** The current question, or the last one while waiting. After the end only the last words of the server. */
+  question: LoginQuestion;
+  /** Wayterm's own words: a hint while waiting, or why the login has ended. */
+  message?: string;
+}
+
+export type LoginReply =
+  | { kind: 'answers'; answers: string[] }
+  | { kind: 'cancel' }
+  | { kind: 'retry' }
+  /** The stored password is wrong: end this login and ask for another one. */
+  | { kind: 'changePassword' };
+
+export interface SSHConnectOptions {
+  /** Directory the shell starts in, if it runs with the shell integration. */
+  cwd?: string;
+  /** Not started by the user: opens no dialog, but fails if it needs one (`isLoginRequired`). */
+  automatic?: boolean;
+  /** `neededUser` of the former connection of this tab. */
+  neededUserBefore?: boolean;
+}
+
+export interface SSHConnectResult {
+  /** The login does not come back by itself, because it needed the user. */
+  neededUser: boolean;
+  /** Something the user should know although the session is open. */
+  notice?: string;
 }
 
 export interface SSHKeyFile {
@@ -109,6 +184,8 @@ export interface SSHSession {
   title: string;
   /** Set by a manual rename: titles reported by the shell (OSC 0/2) no longer replace it. */
   titleLocked?: boolean;
+  /** The last login of this tab needed the user, so it does not come back by itself. */
+  neededUser?: boolean;
 }
 
 export interface RemoteFileItem {
@@ -156,6 +233,19 @@ export interface SCPTransferOptions {
   recursive?: boolean;
   preserveTimes?: boolean;
   forceSCPProtocol?: boolean;
+}
+
+/** Where a transfer really ends up. */
+export interface SCPTarget {
+  /** Target path to transfer to: the file itself, or the folder that receives the contents of a folder. */
+  path: string;
+  directory: string;
+  /** Files and folders in `directory` that the transfer would replace or add to. */
+  existingNames: string[];
+  /** The server cannot be asked what is there, as with many network devices. */
+  isUnchecked: boolean;
+  /** What to transfer with. False although SCP is wanted if the server has no shell to run it. */
+  forceSCPProtocol: boolean;
 }
 
 export interface SCPTransferResult {

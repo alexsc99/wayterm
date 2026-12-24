@@ -190,6 +190,7 @@ export class ChannelReader {
     } finally {
       const idx = control.abortCallbacks.indexOf(abortFile);
       if (idx !== -1) control.abortCallbacks.splice(idx, 1);
+      writeStream.destroy();
     }
   }
 }

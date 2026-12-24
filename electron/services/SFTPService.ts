@@ -3,18 +3,20 @@ import {
   SSHHost,
   RemoteFileItem,
   RemoteTextFile,
+  SCPTarget,
   SCPTransferOptions,
   SCPTransferResult,
 } from '../../src/types';
-import { HostKeyVerifier } from './HostKeyVerifier';
-import { HostResolver } from './SshConnection';
+import { SshLinks } from './SshLinks';
 import { ConnectionPool } from './sftp/ConnectionPool';
 import { TransferRegistry } from './sftp/TransferRegistry';
 import { SftpTransfers } from './sftp/SftpTransfers';
 import { scpDownload, scpUpload } from './sftp/scpTransfer';
 import { expandLocalPath } from './sftp/localTree';
 import { isScpBinaryMissingError, isSubsystemUnavailableError } from './sftp/connectionErrors';
+import { resolveTransferTarget } from './sftp/transferTarget';
 import * as remoteFileOps from './sftp/remoteFileOps';
+import { ActiveTransferControl } from './sftp/types';
 
 /**
  * Remote file access for the file manager and SCP dialog. Facade over the pooled
@@ -25,8 +27,8 @@ export class SFTPService {
   private readonly transfers = new TransferRegistry();
   private readonly sftpTransfers: SftpTransfers;
 
-  constructor(hostKeyVerifier: HostKeyVerifier, resolveHosts: HostResolver) {
-    this.pool = new ConnectionPool(hostKeyVerifier, resolveHosts);
+  constructor(links: SshLinks) {
+    this.pool = new ConnectionPool(links);
     this.sftpTransfers = new SftpTransfers(this.pool);
   }
 
@@ -34,17 +36,30 @@ export class SFTPService {
     return this.pool.getHostProtocolMode(host);
   }
 
-  public async listDirectory(host: SSHHost, remotePath: string = '.'): Promise<RemoteFileItem[]> {
-    return this.pool.withConnection(host, (entry) => remoteFileOps.listDirectory(entry, remotePath));
+  /** Runs a request that `cancelTransfer(id)` can end, even while it is still connecting. */
+  private async cancellable<T>(id: string, run: (control: ActiveTransferControl) => Promise<T>): Promise<T> {
+    const control = this.transfers.begin(id);
+    try {
+      return await run(control);
+    } finally {
+      this.transfers.end(id);
+    }
+  }
+
+  /** `automatic`: not asked for by the user, so a login that needs them fails (`isLoginRequired`). */
+  public async listDirectory(host: SSHHost, remotePath: string = '.', { automatic = false, requestId = '' } = {}): Promise<RemoteFileItem[]> {
+    return this.cancellable(requestId, (control) =>
+      this.pool.withConnection(host, (entry) => remoteFileOps.listDirectory(entry, remotePath), { control, automatic }));
   }
 
   /** Absolute form of a remote directory (`.`, `..`, `~` resolved by the server). */
-  public async resolveDirectoryPath(host: SSHHost, remotePath: string = '.'): Promise<string> {
-    return this.pool.withConnection(host, (entry) => remoteFileOps.resolveDirectoryPath(entry, remotePath));
+  public async resolveDirectoryPath(host: SSHHost, remotePath: string = '.', requestId = ''): Promise<string> {
+    return this.cancellable(requestId, (control) =>
+      this.pool.withConnection(host, (entry) => remoteFileOps.resolveDirectoryPath(entry, remotePath), { control }));
   }
 
-  public async pathExists(host: SSHHost, remotePath: string): Promise<boolean> {
-    return this.pool.withConnection(host, (entry) => remoteFileOps.pathExists(entry, remotePath));
+  public async findExistingNames(host: SSHHost, directory: string, names: string[]): Promise<string[]> {
+    return this.pool.withConnection(host, (entry) => remoteFileOps.findExistingNames(entry, directory, names));
   }
 
   public async createDirectory(host: SSHHost, remotePath: string): Promise<void> {
@@ -111,7 +126,7 @@ export class SFTPService {
           control,
           window
         );
-      }, control);
+      }, { control });
     } finally {
       this.transfers.end(transferId);
     }
@@ -152,11 +167,17 @@ export class SFTPService {
           control,
           window
         );
-      }, control);
+      }, { control });
       return stats.skipped ?? [];
     } finally {
       this.transfers.end(transferId);
     }
+  }
+
+  /** Where a transfer of the SCP dialog would end up, so that the user can be asked before something is replaced. */
+  public async resolveSCPTarget(options: SCPTransferOptions): Promise<SCPTarget> {
+    return this.cancellable(options.transferId, (control) =>
+      this.pool.withConnection(options.host, (entry) => resolveTransferTarget(entry, options), { control }));
   }
 
   /** SCP dialog transfer: SCP first (unless disabled), SFTP fallback, then SCP again if SFTP vanished. */
@@ -296,17 +317,20 @@ export class SFTPService {
           skipped: fallbackStats.skipped,
           durationMs: Math.max(1, Date.now() - startTime),
         };
-      }, control);
+      }, { control });
     } finally {
       this.transfers.end(transferId);
     }
   }
 
+  /** Ends the connections that nobody uses at the moment, or only those to one host. */
+  public closeIdle(hostId?: string): void {
+    this.pool.closeIdle(hostId);
+  }
+
   public closeAll(): void {
-    // Order matters: invalidate pending connects, abort transfers (SFTP aborts
-    // destroy their connection), then gracefully close what is left.
-    this.pool.invalidate();
+    // Cancelled transfers do not try again when their connection ends.
     this.transfers.cancelAll();
-    this.pool.evictAll();
+    this.pool.closeAll();
   }
 }

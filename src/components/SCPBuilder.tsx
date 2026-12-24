@@ -1,6 +1,9 @@
 import React, { useState, useEffect, useRef } from 'react';
-import { SSHHost, SCPJob, TransferProgressEvent } from '../types';
-import { describeSkipped } from '../utils/transferNotice';
+import { SSHHost, SCPJob, SCPTransferOptions, TransferProgressEvent } from '../types';
+import { isLoginCancelled } from '../utils/credentials';
+import { describeSkipped, TRANSFER_CANCELLED } from '../utils/transferNotice';
+import type { WithCredentials } from '../hooks/useLoginDialogs';
+import { useOverwritePrompt } from '../hooks/useOverwritePrompt';
 import {
   Send,
   Copy,
@@ -19,6 +22,7 @@ import {
 interface SCPBuilderProps {
   hosts: SSHHost[];
   preselectedHost?: SSHHost | null;
+  withCredentials: WithCredentials;
   onExecuteSCP?: (
     host: SSHHost,
     localPath: string,
@@ -73,6 +77,7 @@ function formatBytes(bytes?: number): string {
 export const SCPBuilder: React.FC<SCPBuilderProps> = ({
   hosts,
   preselectedHost,
+  withCredentials,
   onExecuteSCP,
 }) => {
   const [selectedHostId, setSelectedHostId] = useState<string>(
@@ -95,7 +100,14 @@ export const SCPBuilder: React.FC<SCPBuilderProps> = ({
   const [jobs, setJobs] = useState<SCPJobItem[]>([]);
 
   const activeTransferIdRef = useRef<string | null>(null);
-  const cancelledTransferIdsRef = useRef<Record<string, boolean>>({});
+  const abortRef = useRef<AbortController | null>(null);
+  // Chosen host completed by what was typed but not saved for its login; `saved` is the entry it belongs to
+  const completedHostRef = useRef<{ saved: string; host: SSHHost } | null>(null);
+  const { askOverwrite, overwritePrompt } = useOverwritePrompt();
+
+  useEffect(() => {
+    completedHostRef.current = null;
+  }, [selectedHostId]);
 
   // Sync selectedHostId when preselectedHost prop updates
   useEffect(() => {
@@ -237,13 +249,14 @@ export const SCPBuilder: React.FC<SCPBuilderProps> = ({
 
   const handleCancelTransfer = async (transferId: string) => {
     if (!transferId) return;
-    cancelledTransferIdsRef.current[transferId] = true;
+    abortRef.current?.abort();
     if (window.electronAPI?.cancelTransfer) {
       await window.electronAPI.cancelTransfer(transferId);
     }
   };
 
   const handleRun = async () => {
+    if (activeTransferIdRef.current) return;
     if (!activeHost) {
       setErrorBanner('Bitte wähle zuerst einen Ziel-Server / Host aus.');
       return;
@@ -263,7 +276,8 @@ export const SCPBuilder: React.FC<SCPBuilderProps> = ({
       onExecuteSCP(activeHost, trimmedLocal, trimmedRemote, direction);
     }
 
-    if (!window.electronAPI?.executeSCP) {
+    const api = window.electronAPI;
+    if (!api?.executeSCP) {
       if (!onExecuteSCP) {
         setErrorBanner('Direkte SCP-Ausführung ist in dieser Umgebung nicht verfügbar.');
       }
@@ -276,7 +290,12 @@ export const SCPBuilder: React.FC<SCPBuilderProps> = ({
     const initialProtocol: 'scp' | 'sftp' = legacyProtocol ? 'scp' : 'sftp';
 
     activeTransferIdRef.current = transferId;
-    delete cancelledTransferIdsRef.current[transferId];
+    const abort = new AbortController();
+    abortRef.current = abort;
+    // The main process only ends the transfer itself at once, not a login or a check that hangs.
+    const cancelled = new Promise<never>((_resolve, reject) => {
+      abort.signal.addEventListener('abort', () => reject(new Error(TRANSFER_CANCELLED)));
+    });
     setActiveTransfer({
       transferId,
       direction,
@@ -315,8 +334,22 @@ export const SCPBuilder: React.FC<SCPBuilderProps> = ({
     setJobs((prev) => [newJob, ...prev]);
 
     try {
-      const result = await window.electronAPI.executeSCP({
-        host: activeHost,
+      const saved = JSON.stringify(activeHost);
+      const completed = completedHostRef.current;
+      const host = await withCredentials(
+        completed?.saved === saved ? completed.host : activeHost,
+        async (current) => {
+          // Only to log in, the answer is not needed
+          await Promise.race([api.resolveSFTPPath(current, '.', transferId), cancelled]);
+          return current;
+        },
+        abort.signal
+      );
+      if (!host) throw new Error(TRANSFER_CANCELLED);
+      completedHostRef.current = { saved, host };
+
+      const options: SCPTransferOptions = {
+        host,
         direction,
         localPath: trimmedLocal,
         remotePath: trimmedRemote,
@@ -324,6 +357,18 @@ export const SCPBuilder: React.FC<SCPBuilderProps> = ({
         recursive,
         preserveTimes,
         forceSCPProtocol: legacyProtocol,
+      };
+      const { path, directory, existingNames, isUnchecked, forceSCPProtocol } = await Promise.race([api.resolveSCPTarget(options), cancelled]);
+      if (existingNames.length > 0 || isUnchecked) {
+        const targetDirectory = directory === '.' ? '~' : directory;
+        const uncheckedTarget = isUnchecked ? path : undefined;
+        const choice = await askOverwrite({ targetDirectory, existingNames, newCount: 0, uncheckedTarget }, abort.signal);
+        if (choice !== 'overwrite') throw new Error(TRANSFER_CANCELLED);
+      }
+      const result = await api.executeSCP({
+        ...options,
+        forceSCPProtocol,
+        ...(direction === 'upload' ? { remotePath: path } : { localPath: path }),
       });
 
       const completedAt = Date.now();
@@ -349,11 +394,7 @@ export const SCPBuilder: React.FC<SCPBuilderProps> = ({
       const completedAt = Date.now();
       const durationMs = Math.max(1, completedAt - startedAt);
       const rawMessage = err instanceof Error ? err.message : String(err);
-      const isCancelled =
-        Boolean(cancelledTransferIdsRef.current[transferId]) ||
-        rawMessage.toLowerCase().includes('abgebrochen') ||
-        rawMessage.toLowerCase().includes('cancelled') ||
-        rawMessage.toLowerCase().includes('canceled');
+      const isCancelled = abort.signal.aborted || rawMessage === TRANSFER_CANCELLED || isLoginCancelled(rawMessage);
 
       setJobs((prev) =>
         prev.map((job) =>
@@ -363,7 +404,7 @@ export const SCPBuilder: React.FC<SCPBuilderProps> = ({
                 status: isCancelled ? 'cancelled' : 'error',
                 durationMs,
                 completedAt,
-                error: isCancelled ? 'Übertragung abgebrochen' : rawMessage,
+                error: isCancelled ? TRANSFER_CANCELLED : rawMessage,
               }
             : job
         )
@@ -638,11 +679,13 @@ export const SCPBuilder: React.FC<SCPBuilderProps> = ({
               <span>
                 <strong>Passwort-Authentifizierung:</strong> Der kopierte CLI-Befehl fragt im
                 Terminal interaktiv nach dem Passwort, während{' '}
-                <strong>&bdquo;Direkt ausführen&ldquo;</strong> das gespeicherte Host-Passwort
-                automatisch verwendet.
+                <strong>&bdquo;Direkt ausführen&ldquo;</strong> das gespeicherte Passwort verwendet
+                oder dich danach fragt.
               </span>
             </div>
           )}
+
+          {overwritePrompt}
 
           {/* Inline Error Banner */}
           {errorBanner && (

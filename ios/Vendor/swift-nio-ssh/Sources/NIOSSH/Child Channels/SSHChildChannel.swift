@@ -809,7 +809,8 @@ extension SSHChildChannel {
         if self.allowRemoteHalfClosure {
             // Hey, remote half-closure is allowed! That's handy! We queue this with the reads to avoid it being re-ordered.
             self.pendingReads.append(.eof)
-        } else {
+        } else if !self.state.sentClose {
+            // Wayterm: the end of the other side may cross our own close, which must not be sent twice.
             // We don't support remote half-closure. That puts us in a bit of a bind. We have to promote this up to full-closure.
             // We need to send a channel close, so let's just do that: the outbound state machine will make this a full-closure.
             let closeMessage = SSHMessage.channelClose(.init(recipientChannel: self.state.remoteChannelIdentifier!))

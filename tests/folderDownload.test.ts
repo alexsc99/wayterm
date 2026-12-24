@@ -12,9 +12,9 @@ import {
   shellSession,
   startSshServer,
   testHost,
-  trustAllHostKeys,
   type TestServer,
 } from './helpers/sshTestServer';
+import { testLinks } from './helpers/links';
 
 vi.mock('electron', () => ({}));
 
@@ -116,7 +116,7 @@ beforeEach(() => {
   target = path.join(dir, 'home/Downloads/ordner');
   write('home/.zshrc', 'ORIGINAL\n');
   fs.mkdirSync(path.dirname(target), { recursive: true });
-  service = new SFTPService(trustAllHostKeys, () => []);
+  service = new SFTPService(testLinks().links);
 });
 
 afterEach(() => {

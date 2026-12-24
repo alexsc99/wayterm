@@ -12,7 +12,7 @@ import { TerminalContextMenu } from './TerminalContextMenu';
 import { MultilinePasteModal } from './MultilinePasteModal';
 import { SnippetVariablesModal } from './SnippetVariablesModal';
 import { HighlightRulesModal } from './HighlightRulesModal';
-import type { Pane, SessionMeta, SessionReconnectState, TerminalBridge, TerminalInstance } from './terminal/model';
+import type { Pane, SessionConnectionState, SessionMeta, TerminalBridge, TerminalInstance } from './terminal/model';
 import type { FinishedCommand } from './terminal/shellIntegration';
 import { TerminalTabBar } from './terminal/TerminalTabBar';
 import { TerminalToolbar } from './terminal/TerminalToolbar';
@@ -38,7 +38,7 @@ const TRIGGER_COOLDOWN_MS = 10_000;
 const historyKeyFor = (session: SSHSession) =>
   session.type === 'ssh' ? `ssh:${session.host?.id ?? session.title}` : session.type === 'serial' ? `serial:${session.serialConfig?.path ?? ''}` : 'local';
 
-export type { TerminalNoticeTone, TerminalBridge, SessionReconnectState } from './terminal/model';
+export type { TerminalNoticeTone, TerminalBridge, SessionConnectionState } from './terminal/model';
 
 interface TerminalViewProps {
   sessions: SSHSession[];
@@ -46,7 +46,7 @@ interface TerminalViewProps {
   onSelectSession: (id: string) => void;
   onCloseSession: (id: string) => void;
   onRenameSession: (id: string, title: string) => void;
-  onReconnectSession?: (id: string, cols?: number, rows?: number) => void;
+  onReconnectSession?: (id: string) => void;
   /** `cwd`: working directory reported by the shell, to start the copy there. */
   onDuplicateSession?: (id: string, cwd?: string) => void;
   onOpenCommandPalette?: () => void;
@@ -58,10 +58,12 @@ interface TerminalViewProps {
   onOpenSerialConnectModal?: () => void;
   /** `path`: remote working directory reported by the shell. */
   onOpenSFTPForHost?: (host: SSHHost, path?: string) => void;
-  reconnectStates?: Record<string, SessionReconnectState>;
-  onCancelAutoReconnect?: (id: string) => void;
+  connectionStates?: Record<string, SessionConnectionState>;
+  onCancelConnect?: (id: string) => void;
   terminalBridgeRef?: React.MutableRefObject<TerminalBridge | null>;
   isVisible?: boolean;
+  /** A dialog is in front and has the keyboard. */
+  isCovered?: boolean;
   /** Resolved xterm colour theme of the selected appearance. */
   terminalTheme: ITheme;
   onOpenAppearance?: () => void;
@@ -85,10 +87,11 @@ export const TerminalView: React.FC<TerminalViewProps> = ({
   onOpenNewHostModal,
   onOpenSerialConnectModal,
   onOpenSFTPForHost,
-  reconnectStates = {},
-  onCancelAutoReconnect,
+  connectionStates = {},
+  onCancelConnect,
   terminalBridgeRef,
   isVisible = true,
+  isCovered = false,
   terminalTheme,
   onOpenAppearance,
   onShowTerminal,
@@ -496,6 +499,7 @@ export const TerminalView: React.FC<TerminalViewProps> = ({
     sessions,
     activeSessionId,
     isVisible,
+    isCovered,
     visibleIds,
     settings,
     terminalTheme,
@@ -610,7 +614,7 @@ export const TerminalView: React.FC<TerminalViewProps> = ({
         splitPanes={isSplit ? workspace.panes : null}
         bellSessionIds={bellSessionIds}
         activitySessionIds={activitySessionIds}
-        reconnectStates={reconnectStates}
+        connectionStates={connectionStates}
         renamingId={renamingId}
         renameValue={renameValue}
         renameError={renameError}
@@ -715,17 +719,14 @@ export const TerminalView: React.FC<TerminalViewProps> = ({
               style={{ ...paneStyle(pane), display: visible ? 'flex' : 'none' }}
               isFocusedPane={isSplit && visible && workspace.focused === pane}
               header={isSplit && visible && paneHeader(pane, session.id)}
-              reconnectState={reconnectStates[session.id]}
+              connectionState={connectionStates[session.id]}
               surfaceRef={surfaceRef(session.id)}
               onSurfacePointerDown={() => selectSession(session.id)}
               onTerminalFocus={() => {
                 if (activeSessionIdRef.current !== session.id || workspaceRef.current.focused !== pane) selectSession(session.id);
               }}
-              onReconnect={onReconnectSession && (() => {
-                const inst = terminalInstances.current.get(session.id);
-                onReconnectSession(session.id, inst?.term.cols, inst?.term.rows);
-              })}
-              onCancelAutoReconnect={onCancelAutoReconnect && (() => onCancelAutoReconnect(session.id))}
+              onReconnect={onReconnectSession && (() => onReconnectSession(session.id))}
+              onCancelConnect={onCancelConnect && (() => onCancelConnect(session.id))}
               onDuplicate={onDuplicateSession && (() => duplicateSession(session.id))}
               onDropPaths={(paths) => {
                 sendInputWithBroadcast(session, paths.join(' ') + ' ');
@@ -832,7 +833,7 @@ export const TerminalView: React.FC<TerminalViewProps> = ({
             onSearch={openSearchOverlay}
             onClear={() => inst.term.clear()}
             onSaveLog={() => void exportSessionLog(targetSession.id)}
-            onReconnect={() => onReconnectSession?.(targetSession.id, inst.term.cols, inst.term.rows)}
+            onReconnect={() => onReconnectSession?.(targetSession.id)}
             onDuplicate={() => duplicateSession(targetSession.id)}
             onSplitColumns={() => changeLayout('columns')}
             onSplitRows={() => changeLayout('rows')}

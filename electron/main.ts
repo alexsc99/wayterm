@@ -1,6 +1,11 @@
-import { app, BrowserWindow, ipcMain, dialog, shell, Menu, screen, clipboard, nativeTheme } from 'electron';
+import { app, BrowserWindow, ipcMain, dialog, shell, Menu, screen, clipboard, nativeTheme, powerMonitor } from 'electron';
 import path from 'path';
 import fs from 'fs';
+import { LoginReply } from '../src/types';
+import { SshLinks } from './services/SshLinks';
+import { LoginDialogs } from './services/LoginDialogs';
+import { TunnelService } from './services/TunnelService';
+import { stopProxyCommands } from './services/proxyCommand';
 import { SSHService } from './services/SSHService';
 import { SFTPService } from './services/SFTPService';
 import { KeyService } from './services/KeyService';
@@ -21,11 +26,39 @@ app?.setName('putty-plus');
 
 let win: BrowserWindow | null = null;
 let hostStore: HostStore;
+let sshLinks: SshLinks;
+let loginDialogs: LoginDialogs;
+let tunnelService: TunnelService;
 let sshService: SSHService;
 let sftpService: SFTPService;
 let localTerminalService: LocalTerminalService;
 let serialService: SerialService;
 let scrollbackStore: ScrollbackStore;
+
+/** Returns false if there is no window that could show it. */
+function sendToWindow(channel: string, data?: unknown): boolean {
+  if (!win || win.isDestroyed() || win.webContents.isDestroyed()) return false;
+  win.webContents.send(channel, data);
+  return true;
+}
+
+/** Tunnels go on without a window. Then the Dock icon is the only place that shows them. */
+function updateDock(): void {
+  const tunnels = tunnelService.list();
+  app.dock?.setMenu(Menu.buildFromTemplate(tunnels.map(({ hostId, label }) => ({
+    // A single & would be left out.
+    label: `Tunnel zu „${label.replaceAll('&', '&&')}“ stoppen`,
+    click: () => tunnelService.stop(hostId),
+  }))));
+  app.dock?.setBadge(win || tunnels.length === 0 ? '' : String(tunnels.length));
+}
+
+/** The user is leaving. Whoever comes back has to log in again, except for what is still running. */
+function endUnusedConnections(): void {
+  sftpService.closeIdle();
+  sshLinks.endUnused();
+}
+
 function resolvePreloadPath(): string {
   const candidates = [
     path.join(__dirname, 'preload.js'),
@@ -233,7 +266,8 @@ function createWindow() {
     minWidth: 960,
     minHeight: 600,
     titleBarStyle: 'hiddenInset',
-    trafficLightPosition: { x: 16, y: 16 },
+    // Centred in the collapsed sidebar (Navigation.tsx), which is just wide enough for them.
+    trafficLightPosition: { x: 10, y: 16 },
     backgroundColor: '#09090b',
     webPreferences: {
       preload: preloadPath,
@@ -258,6 +292,8 @@ function createWindow() {
   });
 
   const webContents = win.webContents;
+  // Web pages belong in the browser.
+  webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
 
   // Reload or navigation discards all renderer state; shells and connections would be orphaned.
   webContents.on('did-start-navigation', (details) => {
@@ -318,15 +354,37 @@ function createWindow() {
   win.on('closed', () => {
     teardownTerminalSessions();
     win = null;
+    endUnusedConnections();
+    updateDock();
   });
+  updateDock();
+}
+
+/** Enough for a whole access token. */
+const MAX_LOGIN_ANSWER_LENGTH = 16_384;
+
+function isLoginReply(reply: unknown): reply is LoginReply {
+  const { kind, answers } = (reply ?? {}) as { kind?: unknown; answers?: unknown };
+  if (kind !== 'answers') return kind === 'cancel' || kind === 'retry' || kind === 'changePassword';
+  return Array.isArray(answers) && answers.every((answer) => typeof answer === 'string' && answer.length <= MAX_LOGIN_ANSWER_LENGTH);
 }
 
 function registerIpcHandlers() {
   // Hosts
   ipcMain.handle('hosts:get', () => hostStore.getHosts());
   ipcMain.handle('hosts:migrate', (_, hosts) => hostStore.migrateHosts(hosts));
-  ipcMain.handle('hosts:save', (_, host) => hostStore.saveHost(host));
-  ipcMain.handle('hosts:delete', (_, id) => hostStore.deleteHost(id));
+  ipcMain.handle('hosts:save', (_, host) => {
+    const hosts = hostStore.saveHost(host);
+    tunnelService.hostSaved(host.id);
+    return hosts;
+  });
+  ipcMain.handle('hosts:delete', (_, id) => {
+    const hosts = hostStore.deleteHost(id);
+    tunnelService.stop(id);
+    sftpService.closeIdle(id);
+    sshLinks.endUnused();
+    return hosts;
+  });
   ipcMain.handle('hosts:importSshConfig', () => hostStore.getSSHConfigHosts());
 
   // Keys from ~/.ssh
@@ -363,9 +421,14 @@ function registerIpcHandlers() {
   ipcMain.handle('ssh:connect', async (event, { sessionId, host, cols, rows, options }) => {
     const targetWin = BrowserWindow.fromWebContents(event.sender) || win;
     if (!targetWin) throw new Error('Hauptfenster nicht verfügbar');
-    return await sshService.connect(sessionId, host, cols, rows, targetWin, {
+    const automatic = options?.automatic === true;
+    const { link, ...result } = await sshService.connect(sessionId, host, cols, rows, targetWin, {
       cwd: typeof options?.cwd === 'string' ? options.cwd : undefined,
+      automatic,
+      neededUserBefore: options?.neededUserBefore === true,
     });
+    const tunnelNotice = tunnelService.startWithTerminal(host, link, automatic);
+    return { ...result, notice: [result.notice, tunnelNotice].filter(Boolean).join(' ') || undefined };
   });
   ipcMain.on('ssh:write', (_, { sessionId, data }) => {
     sshService.write(sessionId, data);
@@ -376,6 +439,15 @@ function registerIpcHandlers() {
   ipcMain.handle('ssh:disconnect', (_, { sessionId }) => {
     sshService.disconnect(sessionId);
   });
+  ipcMain.on('login:answer', (_, { id, step, reply }) => {
+    if (typeof id !== 'number' || typeof step !== 'number' || !isLoginReply(reply)) return;
+    loginDialogs.answer(id, step, reply);
+  });
+
+  // Port forwards
+  ipcMain.handle('tunnels:list', () => tunnelService.list());
+  ipcMain.handle('tunnels:start', (_, host) => tunnelService.start(host));
+  ipcMain.handle('tunnels:stop', (_, hostId) => tunnelService.stop(hostId));
 
   // Serial Terminal
   ipcMain.handle('serial:list', () => serialService.listPorts());
@@ -403,14 +475,14 @@ function registerIpcHandlers() {
   });
   ipcMain.handle('sessionlog:defaultDirectory', () => DEFAULT_LOG_DIRECTORY);
   // SFTP
-  ipcMain.handle('sftp:list', async (_, { host, remotePath }) => {
-    return await sftpService.listDirectory(host, remotePath);
+  ipcMain.handle('sftp:list', async (_, { host, remotePath, options }) => {
+    return await sftpService.listDirectory(host, remotePath, { automatic: options?.automatic === true, requestId: options?.requestId });
   });
-  ipcMain.handle('sftp:resolvePath', async (_, { host, remotePath }) => {
-    return await sftpService.resolveDirectoryPath(host, remotePath);
+  ipcMain.handle('sftp:resolvePath', async (_, { host, remotePath, requestId }) => {
+    return await sftpService.resolveDirectoryPath(host, remotePath, requestId);
   });
-  ipcMain.handle('sftp:exists', async (_, { host, remotePath }) => {
-    return await sftpService.pathExists(host, remotePath);
+  ipcMain.handle('sftp:findExisting', async (_, { host, directory, names }) => {
+    return await sftpService.findExistingNames(host, directory, names);
   });
   ipcMain.handle('sftp:upload', async (event, { host, localPath, remotePath, transferId }) => {
     const targetWin = BrowserWindow.fromWebContents(event.sender) || win;
@@ -443,6 +515,9 @@ function registerIpcHandlers() {
   ipcMain.handle('sftp:protocolMode', async (_, { host }) => {
     return sftpService.getHostProtocolMode(host);
   });
+  ipcMain.handle('scp:resolveTarget', async (_, options) => {
+    return await sftpService.resolveSCPTarget(options);
+  });
   ipcMain.handle('scp:execute', async (event, options) => {
     const targetWin = BrowserWindow.fromWebContents(event.sender) || win;
     if (!targetWin) throw new Error('Hauptfenster nicht verfügbar');
@@ -455,7 +530,8 @@ function registerIpcHandlers() {
   // Local Files
   ipcMain.handle('local:home', () => LocalFileService.getHomePath());
   ipcMain.handle('local:list', (_, dirPath) => LocalFileService.listDirectory(dirPath));
-  ipcMain.handle('local:exists', (_, filePath) => LocalFileService.exists(filePath));
+  ipcMain.handle('local:findExisting', (_, { directory, names }) =>
+    names.filter((name: string) => LocalFileService.exists(path.join(directory, name))));
 
   // System Info
   ipcMain.handle('system:info', () => ({
@@ -577,6 +653,8 @@ function teardownTerminalSessions() {
   }
   try {
     sshService?.disconnectAll();
+    // Nobody can answer their questions any more.
+    sshLinks?.cancelLogins();
   } catch (err) {
     logMainError('teardown ssh', err);
   }
@@ -594,6 +672,13 @@ function teardownServices() {
   } catch (err) {
     logMainError('teardown sftp', err);
   }
+  try {
+    tunnelService?.stopAll();
+    sshLinks?.closeAll();
+    stopProxyCommands();
+  } catch (err) {
+    logMainError('teardown connections', err);
+  }
 }
 if (app) {
   process.on('uncaughtException', (err) => logMainError('uncaughtException', err));
@@ -607,15 +692,30 @@ if (app) {
   app.whenReady().then(() => {
     createMenu();
     hostStore = new HostStore();
-    const hostKeyVerifier = new HostKeyVerifier(() => win);
     const resolveHosts = () => hostStore.getHosts();
-    sshService = new SSHService(hostKeyVerifier, resolveHosts);
-    sftpService = new SFTPService(hostKeyVerifier, resolveHosts);
+    loginDialogs = new LoginDialogs((dialogs) => sendToWindow('login:dialogs', dialogs));
+    sshLinks = new SshLinks({
+      hostKeyVerifier: new HostKeyVerifier(() => win),
+      resolveHosts,
+      dialogs: loginDialogs,
+      onLogin: () => {
+        tunnelService.retryWaiting();
+        sendToWindow('login:succeeded');
+      },
+    });
+    tunnelService = new TunnelService(sshLinks, resolveHosts, (tunnels) => {
+      sendToWindow('tunnels:changed', tunnels);
+      updateDock();
+    });
+    sshService = new SSHService(sshLinks);
+    sftpService = new SFTPService(sshLinks);
     localTerminalService = new LocalTerminalService();
     scrollbackStore = new ScrollbackStore(path.join(app.getPath('userData'), 'scrollback'));
     serialService = new SerialService();
     registerIpcHandlers();
     createWindow();
+    powerMonitor.on('lock-screen', endUnusedConnections);
+    powerMonitor.on('suspend', endUnusedConnections);
 
     app.on('activate', () => {
       if (BrowserWindow.getAllWindows().length === 0) {

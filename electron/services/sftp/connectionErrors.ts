@@ -1,4 +1,5 @@
 import { Client } from 'ssh2';
+import { TRANSFER_CANCELLED } from '../../../src/utils/transferNotice';
 import { PoolEntry } from './types';
 
 interface ClientWithSocket {
@@ -57,15 +58,13 @@ export function isScpBinaryMissingError(err: unknown): boolean {
 
 /** True when the error (or the entry's socket state) means the pooled connection is dead. */
 export function isConnectionError(err: unknown, entry?: PoolEntry): boolean {
-  if (entry?.isClosed) return true;
+  if (entry?.closed.signal.aborted) return true;
   if (entry && isSocketDestroyed(entry.client)) {
     return true;
   }
   if (!err) return false;
+  if (getErrorMessage(err) === TRANSFER_CANCELLED) return false;
   const msg = getErrorMessage(err).toLowerCase();
-  if (msg.includes('übertragung abgebrochen')) {
-    return false;
-  }
   const code = getErrorCode(err).toLowerCase();
   return (
     code === 'econnreset' ||

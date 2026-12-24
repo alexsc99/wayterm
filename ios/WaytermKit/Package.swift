@@ -32,7 +32,7 @@ let package = Package(
             name: "WaytermUI",
             dependencies: ["WaytermCore", .product(name: "SwiftTerm", package: "SwiftTerm")]
         ),
-        .testTarget(name: "WaytermCoreTests", dependencies: ["WaytermCore"], exclude: ["password-server.cjs"]),
+        .testTarget(name: "WaytermCoreTests", dependencies: ["WaytermCore", "WaytermUI"], exclude: ["login-server.cjs"]),
         .testTarget(
             name: "WaytermUITests",
             dependencies: ["WaytermUI", .product(name: "SwiftTerm", package: "SwiftTerm")]

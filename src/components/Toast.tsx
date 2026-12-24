@@ -13,12 +13,12 @@ interface ToastContainerProps {
   onDismiss: (id: string) => void;
 }
 
-const ToastCard: React.FC<{ toast: ToastItem; onDismiss: () => void }> = ({ toast, onDismiss }) => {
+const ToastCard: React.FC<{ toast: ToastItem; onDismiss: (id: string) => void }> = ({ toast, onDismiss }) => {
   const [copied, setCopied] = useState(false);
 
   useEffect(() => {
     const timer = setTimeout(() => {
-      onDismiss();
+      onDismiss(toast.id);
     }, toast.duration ?? 4500);
     return () => clearTimeout(timer);
   }, [toast, onDismiss]);
@@ -74,7 +74,7 @@ const ToastCard: React.FC<{ toast: ToastItem; onDismiss: () => void }> = ({ toas
           </button>
         )}
         <button
-          onClick={onDismiss}
+          onClick={() => onDismiss(toast.id)}
           className="p-1 rounded hover:bg-zinc-800 text-zinc-400 hover:text-zinc-200 transition-colors"
           aria-label="Meldung schließen"
           title="Schließen"
@@ -92,7 +92,7 @@ export const ToastContainer: React.FC<ToastContainerProps> = ({ toasts, onDismis
   return (
     <div className="fixed bottom-8 right-6 z-50 flex flex-col gap-2 max-w-sm w-full pointer-events-none">
       {toasts.map((toast) => (
-        <ToastCard key={toast.id} toast={toast} onDismiss={() => onDismiss(toast.id)} />
+        <ToastCard key={toast.id} toast={toast} onDismiss={onDismiss} />
       ))}
     </div>
   );

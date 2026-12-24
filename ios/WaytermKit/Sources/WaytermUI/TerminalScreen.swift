@@ -34,8 +34,7 @@ struct TerminalScreen: View {
         .sheet(item: $filesSession) { session in
             FilesScreen(
                 browser: FileBrowser(
-                    connector: model.connector(for: session.host), sharing: session.connection,
-                    startPath: session.currentDirectory))
+                    connector: session.connector, sharing: session.connection, startPath: session.currentDirectory))
         }
         .modifier(QuestionAlerts(questions: model.questions, isActive: filesSession == nil && !showsSnippets))
         #if os(iOS)

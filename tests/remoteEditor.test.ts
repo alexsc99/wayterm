@@ -10,9 +10,9 @@ import {
   shellSession,
   startSshServer,
   testHost,
-  trustAllHostKeys,
   type TestServer,
 } from './helpers/sshTestServer';
+import { testLinks } from './helpers/links';
 
 vi.mock('electron', () => ({}));
 
@@ -34,7 +34,7 @@ const modeOf = (file: string) => (fs.statSync(file).mode & 0o777).toString(8);
 
 beforeEach(() => {
   dir = fs.mkdtempSync(path.join(os.tmpdir(), 'wayterm-editor-'));
-  service = new SFTPService(trustAllHostKeys, () => []);
+  service = new SFTPService(testLinks().links);
 });
 
 afterEach(() => {

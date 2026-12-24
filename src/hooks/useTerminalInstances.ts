@@ -44,6 +44,8 @@ interface TerminalInstancesOptions extends TerminalKeyActions {
   sessions: SSHSession[];
   activeSessionId: string | null;
   isVisible: boolean;
+  /** A dialog is in front and has the keyboard. */
+  isCovered: boolean;
   /** Ids of the sessions currently shown: one in single view, up to two in split view (stable while unchanged). */
   visibleIds: string[];
   settings: TerminalSettings;
@@ -84,6 +86,7 @@ export function useTerminalInstances(options: TerminalInstancesOptions) {
     sessions,
     activeSessionId,
     isVisible,
+    isCovered,
     visibleIds,
     settings,
     terminalTheme,
@@ -223,6 +226,10 @@ export function useTerminalInstances(options: TerminalInstancesOptions) {
       highlightersRef.current.set(session.id, highlighter);
 
       const currentSettings = settingsRef.current;
+      const openLink = (event: MouseEvent, uri: string) => {
+        if (settingsRef.current.openLinksWithCmdClick && !event.metaKey) return;
+        void window.electronAPI?.openExternalUrl(uri);
+      };
       const term = new Terminal({
         fontFamily: currentSettings.fontFamily,
         fontSize: currentSettings.fontSize,
@@ -236,6 +243,8 @@ export function useTerminalInstances(options: TerminalInstancesOptions) {
         // Exit-status marks of shell integration.
         overviewRulerWidth: 8,
         theme: { ...terminalThemeRef.current },
+        // Links that programs mark as such (OSC 8). xterm itself would open them in a window of the app.
+        linkHandler: { activate: openLink },
       });
 
       const fitAddon = new FitAddon();
@@ -245,15 +254,7 @@ export function useTerminalInstances(options: TerminalInstancesOptions) {
       term.loadAddon(searchAddon);
       searchAddonsRef.current.set(session.id, searchAddon);
 
-      const webLinksAddon = new WebLinksAddon((event, uri) => {
-        if (settingsRef.current.openLinksWithCmdClick && !event.metaKey) return;
-        if (window.electronAPI?.openExternalUrl) {
-          void window.electronAPI.openExternalUrl(uri);
-        } else {
-          window.open(uri, '_blank', 'noopener,noreferrer');
-        }
-      });
-      term.loadAddon(webLinksAddon);
+      term.loadAddon(new WebLinksAddon(openLink));
 
       // Correct cell widths for emoji and East Asian characters.
       term.loadAddon(new Unicode11Addon());
@@ -551,7 +552,9 @@ export function useTerminalInstances(options: TerminalInstancesOptions) {
     scheduleFit();
   }, [visibleIds, isVisible, sessions.length]);
 
-  // Re-fit, repaint and refocus the active terminal on session switch or tab visibility change
+  // Re-fit, repaint and refocus the active terminal on session switch, tab visibility change or once it is usable.
+  // The end of the login dialog and the connection are reported in any order.
+  const isActiveUsable = !isCovered && sessions.some((session) => session.id === activeSessionId && session.connected);
   useEffect(() => {
     if (!isVisible || !activeSessionId) return;
 
@@ -568,7 +571,7 @@ export function useTerminalInstances(options: TerminalInstancesOptions) {
     } catch {
       // Ignore
     }
-  }, [activeSessionId, isVisible, sessions.length]);
+  }, [activeSessionId, isVisible, sessions.length, isActiveUsable]);
 
   // Apply persistent Terminal Settings live to all terminal instances
   useEffect(() => {

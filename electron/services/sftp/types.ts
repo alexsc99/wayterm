@@ -1,14 +1,18 @@
 import { Client, SFTPWrapper } from 'ssh2';
+import { SshLink } from '../SshLinks';
 
 /** Pooled SSH connection; `sftp` is null when the host only supports SCP/exec. */
 export interface PoolEntry {
   key: string;
+  hostId: string;
+  link: SshLink;
   client: Client;
   sftp: SFTPWrapper | null;
   mode: 'sftp' | 'scp';
   idleTimer: NodeJS.Timeout | null;
   activeOperations: number;
-  isClosed: boolean;
+  /** Aborted when the entry is closed or its connection is lost. */
+  closed: AbortController;
 }
 
 /** Per-transfer cancellation state; abort callbacks tear down in-flight streams. */
