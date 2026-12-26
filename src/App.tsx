@@ -40,6 +40,8 @@ import { TunnelNotices } from './utils/tunnels';
 import { useAppearance } from './hooks/useAppearance';
 import { useLoginDialogs } from './hooks/useLoginDialogs';
 import { useSavedWorkspaces } from './hooks/useSavedWorkspaces';
+import { SYSTEM_WORDS } from './utils/platform';
+import { shortcutKeys, shortcutName } from './utils/shortcuts';
 
 const OPEN_SESSIONS_STORAGE_KEY = 'putty_plus_open_sessions';
 const SIDEBAR_COLLAPSED_STORAGE_KEY = 'putty_plus_sidebar_collapsed';
@@ -491,7 +493,7 @@ export const App: React.FC = () => {
       id: sessionId,
       type: 'local',
       connected: false,
-      title: 'MacBook (zsh)',
+      title: SYSTEM_WORDS.localShell,
     };
 
     setSessions((prev) => [...prev, newSession]);
@@ -965,11 +967,12 @@ export const App: React.FC = () => {
     }
   }, [isSidebarCollapsed]);
 
-  // Global Mac shortcuts: Cmd+T for new terminal tab, Cmd+W to close active terminal tab
+  // Global shortcuts, described as on macOS: Cmd+T for a new terminal tab, Cmd+W to close the active one
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
+      const keys = shortcutKeys(e, { isInShell: false });
       // ⌘, must also work while the terminal's hidden textarea has focus.
-      if (e.metaKey && !e.shiftKey && !e.altKey && e.code === 'Comma') {
+      if (keys.metaKey && !keys.shiftKey && !keys.altKey && keys.code === 'Comma') {
         e.preventDefault();
         setIsAppearanceOpen((prev) => !prev);
         return;
@@ -984,19 +987,19 @@ export const App: React.FC = () => {
       ) {
         return;
       }
-      if (e.metaKey && e.shiftKey && e.code === 'KeyP') {
+      if (keys.metaKey && keys.shiftKey && keys.code === 'KeyP') {
         e.preventDefault();
         setIsCommandPaletteOpen((prev) => !prev);
-      } else if (e.metaKey && !e.shiftKey && e.code === 'KeyK') {
+      } else if (keys.metaKey && !keys.shiftKey && keys.code === 'KeyK') {
         e.preventDefault();
         setIsCommandPaletteOpen((prev) => !prev);
-      } else if (e.metaKey && e.code === 'KeyB') {
+      } else if (keys.metaKey && keys.code === 'KeyB') {
         e.preventDefault();
         setIsSidebarCollapsed((prev) => !prev);
-      } else if (e.metaKey && e.code === 'KeyT') {
+      } else if (keys.metaKey && keys.code === 'KeyT') {
         e.preventDefault();
         handleConnectLocalTerminal();
-      } else if (e.metaKey && e.code === 'KeyW' && currentTab === 'terminal' && activeSessionId) {
+      } else if (keys.metaKey && keys.code === 'KeyW' && currentTab === 'terminal' && activeSessionId) {
         e.preventDefault();
         handleCloseTerminal(activeSessionId);
       }
@@ -1127,7 +1130,7 @@ export const App: React.FC = () => {
       {/* Main Content Area */}
       <div className="flex-1 flex flex-col h-screen overflow-hidden min-w-0 bg-zinc-950">
         {/* Top window drag bar & breadcrumbs */}
-        <header className="h-10 shrink-0 border-b border-zinc-800/80 bg-zinc-900/40 flex items-center justify-between px-5 titlebar-drag-region select-none">
+        <header className="h-10 shrink-0 border-b border-zinc-800/80 bg-zinc-900/40 flex items-center justify-between px-5 titlebar-drag-region window-controls-space select-none">
           <div className="flex items-center gap-2 text-xs">
             <button
               ref={sidebarToggleRef}
@@ -1136,7 +1139,7 @@ export const App: React.FC = () => {
               aria-expanded={!isSidebarCollapsed}
               aria-controls="main-navigation"
               className="p-1 rounded-lg hover:bg-zinc-800 text-zinc-400 hover:text-zinc-200 transition-colors no-drag cursor-pointer mr-1"
-              title={isSidebarCollapsed ? 'Seitenleiste ausklappen (⌘B)' : 'Seitenleiste einklappen (⌘B)'}
+              title={`${isSidebarCollapsed ? 'Seitenleiste ausklappen' : 'Seitenleiste einklappen'} (${shortcutName('⌘B')})`}
             >
               <PanelLeft className="w-3.5 h-3.5" />
             </button>
@@ -1150,8 +1153,8 @@ export const App: React.FC = () => {
               onMouseDown={(event) => event.preventDefault()}
               onClick={() => setIsAppearanceOpen(true)}
               className="p-1 rounded-lg hover:bg-zinc-800 text-zinc-400 hover:text-zinc-200 transition-colors no-drag cursor-pointer"
-              title="Erscheinungsbild & Themes (⌘,)"
-              aria-label="Erscheinungsbild & Themes (⌘,)"
+              title={`Erscheinungsbild & Themes (${shortcutName('⌘,')})`}
+              aria-label={`Erscheinungsbild & Themes (${shortcutName('⌘,')})`}
             >
               <Palette className="w-3.5 h-3.5" />
             </button>
@@ -1159,12 +1162,12 @@ export const App: React.FC = () => {
               onMouseDown={(event) => event.preventDefault()}
               onClick={() => setIsCommandPaletteOpen(true)}
               className="flex items-center gap-2 px-2.5 py-1 rounded-lg bg-zinc-800/80 hover:bg-zinc-700/80 border border-zinc-700/60 text-xs text-zinc-400 hover:text-zinc-200 transition-colors cursor-pointer"
-              title="Befehlspalette öffnen (⌘K)"
+              title={`Befehlspalette öffnen (${shortcutName('⌘K')})`}
             >
               <Search className="w-3.5 h-3.5 text-zinc-400" />
               <span>Befehl oder Host suchen...</span>
               <span className="px-1.5 py-0.5 rounded bg-zinc-900 border border-zinc-700 font-mono text-[10px] text-zinc-400">
-                ⌘K
+                {shortcutName('⌘K')}
               </span>
             </button>
 
@@ -1390,7 +1393,7 @@ export const App: React.FC = () => {
                 <span className="text-zinc-400">Wayterm v{appVersion}</span>
                 <span className="flex items-center gap-3 max-[1100px]:hidden">
                   <span className="text-zinc-700">|</span>
-                  <span>macOS arm64</span>
+                  <span>{SYSTEM_WORDS.system}</span>
                 </span>
               </div>
             </footer>

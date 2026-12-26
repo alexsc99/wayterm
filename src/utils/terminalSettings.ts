@@ -1,8 +1,14 @@
 import { TerminalSettings } from '../types';
+import { IS_WINDOWS } from './platform';
 
 const SETTINGS_STORAGE_KEY = 'putty_plus_terminal_settings';
 
-export const FONT_FAMILY_OPTIONS: { label: string; value: string }[] = [
+export const FONT_FAMILY_OPTIONS: { label: string; value: string }[] = IS_WINDOWS ? [
+  { label: 'Cascadia Mono (Standard)', value: '"Cascadia Mono", Consolas, "Courier New", monospace' },
+  { label: 'Consolas', value: 'Consolas, "Courier New", monospace' },
+  { label: 'JetBrains Mono', value: '"JetBrains Mono", "Cascadia Mono", Consolas, monospace' },
+  { label: 'Fira Code', value: '"Fira Code", "Cascadia Mono", Consolas, monospace' },
+] : [
   { label: 'Menlo / Monaco (Standard)', value: 'Menlo, Monaco, "Courier New", monospace' },
   { label: 'SF Mono', value: '"SF Mono", Menlo, Monaco, monospace' },
   { label: 'JetBrains Mono', value: '"JetBrains Mono", Menlo, Monaco, monospace' },
@@ -46,7 +52,8 @@ export function loadTerminalSettings(): TerminalSettings {
           ? Math.min(24, Math.max(10, Math.round(parsed.fontSize)))
           : DEFAULT_TERMINAL_SETTINGS.fontSize,
       fontFamily:
-        typeof parsed.fontFamily === 'string' && parsed.fontFamily.trim()
+        // A backup may come from the other system, which has other fonts.
+        parsed.fontFamily !== undefined && FONT_FAMILY_OPTIONS.some(({ value }) => value === parsed.fontFamily)
           ? parsed.fontFamily
           : DEFAULT_TERMINAL_SETTINGS.fontFamily,
       lineHeight:

@@ -9,6 +9,7 @@ import { HostKeyVerifier } from './HostKeyVerifier';
 import { LoginKeys } from './keyLogin';
 import { LoginDialogs } from './LoginDialogs';
 import { Channel, SharedConnection, SshLink } from './SharedConnection';
+import { agentSocket } from './agentSocket';
 import { ForwardedAgent } from './sshAgent';
 import {
   abortable, abortError, authenticate, ChannelCallback, CONNECTION_TIMING, forwardThroughJump, isRefusedChannel, openTransport, resolveJumpChain,
@@ -344,7 +345,8 @@ export class SshLinks {
     const { link: jump, channel: sock } = hops.length > 1
       ? await this.openThroughJump(hops.slice(0, -1), host, target, { automatic, neededUserBefore, signal, onHint: user.hint })
       : { link: null, channel: await openTransport(host, automatic ? timing.automaticProxyMs : timing.proxyMs, signal) };
-    const agent = process.env.SSH_AUTH_SOCK ? new ForwardedAgent(process.env.SSH_AUTH_SOCK) : undefined;
+    const socketPath = agentSocket();
+    const agent = socketPath ? new ForwardedAgent(socketPath) : undefined;
     try {
       return await authenticate(host, sock, {
         hostKeyVerifier: this.options.hostKeyVerifier,

@@ -25,6 +25,9 @@ declare global {
   interface Window {
     electronAPI?: {
       // Hosts
+      platform: NodeJS.Platform;
+      /** E.g. `10.0.26100` for Windows 11. */
+      systemVersion: string;
       getHosts: () => Promise<SSHHost[]>;
       migrateHosts: (hosts: SSHHost[]) => Promise<SSHHost[]>;
       saveHost: (host: SSHHost) => Promise<SSHHost[]>;
@@ -172,7 +175,7 @@ declare global {
       /** Load of this Mac. */
       getLocalLoad: () => Promise<SystemLoad>;
       /** Aligns the native window theme and background with the app theme. */
-      setWindowAppearance: (appearance: { mode: 'dark' | 'light'; backgroundColor: string }) => void;
+      setWindowAppearance: (appearance: { mode: 'dark' | 'light'; backgroundColor: string; headerColor: string; symbolColor: string }) => void;
       /** Shows, restores and focuses the window (e.g. after a notification click). */
       focusWindow: () => void;
       /** Replaces all stored scrollback snapshots (sync, for beforeunload); false on write errors. */

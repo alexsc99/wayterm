@@ -5,6 +5,8 @@ import { columnsFor, columnTemplate, type FileColumn, type FileItem } from '../.
 import { activeOnly, clearSelected, extendTo, rowForKey, selectAll, selectOnly, toggleSelected } from '../../utils/fileSelection';
 import { FileRow, type PaneAccent } from './FileRow';
 import type { FileViewState } from './useFileView';
+import { IS_WINDOWS } from '../../utils/platform';
+import { hasCommandKey } from '../../utils/shortcuts';
 
 const COLUMN_TITLES: Readonly<Record<FileColumn, string>> = {
   name: 'Name',
@@ -102,7 +104,7 @@ export function FileList<T extends FileItem>({
   };
 
   const handleCommandKey = (event: React.KeyboardEvent) => {
-    if (event.shiftKey || event.altKey || event.ctrlKey) return;
+    if (event.shiftKey || event.altKey || (!IS_WINDOWS && event.ctrlKey)) return;
     if (event.key === 'ArrowUp') onGoUp();
     else if (event.key.toLowerCase() === 'a') setSelection(selectAll(selection, order));
     else if (event.key.toLowerCase() === 'f') onFind();
@@ -111,11 +113,20 @@ export function FileList<T extends FileItem>({
     event.preventDefault();
   };
 
+  /** Like in the Explorer. */
+  const handleWindowsKey = (event: React.KeyboardEvent): boolean => {
+    if (event.key === 'Delete' && !event.altKey && !event.shiftKey && onDelete) onDelete();
+    else if (event.key === 'ArrowUp' && event.altKey && !event.shiftKey) onGoUp();
+    else return false;
+    event.preventDefault();
+    return true;
+  };
+
   const handleKeyDown = (event: React.KeyboardEvent) => {
     // The buttons of the header are inside of the list.
     if (event.target !== event.currentTarget) return;
-    if (event.metaKey) return handleCommandKey(event);
-    if (event.ctrlKey) return;
+    if (hasCommandKey(event)) return handleCommandKey(event);
+    if (event.ctrlKey || (IS_WINDOWS && handleWindowsKey(event))) return;
     const next = rowForKey(event.key, activeIndex, rows.length, virtual.pageSize);
     if (next !== null) goTo(next, event);
     else if (event.key === 'Enter' && activeIndex >= 0 && !event.repeat) onOpen(rows[activeIndex]);
@@ -130,14 +141,14 @@ export function FileList<T extends FileItem>({
     listRef.current?.focus({ preventScroll: true });
     const path = order[rowIndexAt(event.target)];
     if (path === undefined) setSelection(clearSelected(selection));
-    else if (event.shiftKey) setSelection(extendTo(selection, order, path, event.metaKey));
-    else if (event.metaKey) setSelection(toggleSelected(selection, path));
+    else if (event.shiftKey) setSelection(extendTo(selection, order, path, hasCommandKey(event)));
+    else if (hasCommandKey(event)) setSelection(toggleSelected(selection, path));
     else setSelection(selectOnly(path));
   };
 
   const handleDoubleClick = (event: React.MouseEvent) => {
     const file = rows[rowIndexAt(event.target)];
-    if (file && !event.shiftKey && !event.metaKey) onOpen(file);
+    if (file && !event.shiftKey && !hasCommandKey(event)) onOpen(file);
   };
 
   const handleDragStart = (event: React.DragEvent) => {

@@ -5,7 +5,8 @@ import { BrowserWindow } from 'electron';
 import { ActiveTransferControl, PoolEntry, ProgressReceiver, TransferStats } from './types';
 import { ConnectionPool } from './ConnectionPool';
 import { emitProgress } from './TransferRegistry';
-import { collectLocalTree } from './localTree';
+import { collectLocalTree, uploadMode } from './localTree';
+import { localFileName } from '../../../src/utils/localPath';
 import { assertPlainFileName } from './remoteNames';
 import {
   createFileWithMode,
@@ -167,7 +168,7 @@ export class SftpTransfers {
         resolvedLocalPath,
         targetRemote,
         total,
-        stat.mode & 0o777,
+        uploadMode(stat),
         preserveTimes,
         Math.floor(stat.mtimeMs / 1000),
         Math.floor(stat.atimeMs / 1000),
@@ -447,7 +448,7 @@ export class SftpTransfers {
       try {
         const localStat = await fs.promises.stat(resolvedLocalPath);
         if (localStat.isDirectory()) {
-          targetLocal = path.join(resolvedLocalPath, path.posix.basename(normalizedRemote));
+          targetLocal = path.join(resolvedLocalPath, localFileName(path.posix.basename(normalizedRemote)));
         }
       } catch {
         // targetLocal does not exist yet, treat resolvedLocalPath as target file path
@@ -499,7 +500,7 @@ export class SftpTransfers {
       if (control.cancelled) {
         throw new Error(TRANSFER_CANCELLED);
       }
-      const localItemPath = path.join(resolvedLocalPath, ...item.relativePath.split('/'));
+      const localItemPath = path.join(resolvedLocalPath, ...item.relativePath.split('/').map((name) => localFileName(name)));
       if (item.isDirectory) {
         await fs.promises.mkdir(localItemPath, { recursive: true });
         continue;

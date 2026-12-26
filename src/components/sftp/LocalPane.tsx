@@ -2,7 +2,6 @@ import React, { useRef } from 'react';
 import { ArrowLeft, ArrowRight, Copy, HardDrive } from 'lucide-react';
 import type { LocalFileItem } from '../../types';
 import { describeSelection } from '../../utils/fileList';
-import { resolvePathInput } from '../../utils/posixPath';
 import { FileFilterBar } from './FileFilterBar';
 import { FileList } from './FileList';
 import { IconButton } from './IconButton';
@@ -11,6 +10,8 @@ import { PaneHeader } from './PaneHeader';
 import { REMOTE_FILES } from './RemotePane';
 import { useFileView } from './useFileView';
 import type { LocalFolder } from './useLocalFolder';
+import { SYSTEM_WORDS } from '../../utils/platform';
+import { LOCAL_PATHS } from '../../utils/localPath';
 
 interface LocalPaneProps {
   folder: LocalFolder;
@@ -33,7 +34,7 @@ export const LocalPane: React.FC<LocalPaneProps> = ({ folder, canUpload, onUploa
 
   return (
     <PaneFrame
-      label="Dateien auf diesem Mac"
+      label={`Dateien auf ${SYSTEM_WORDS.thisComputer}`}
       accent="blue"
       dropIcon={ArrowLeft}
       dropText={`Hier ablegen zum Herunterladen nach ${path}`}
@@ -46,23 +47,24 @@ export const LocalPane: React.FC<LocalPaneProps> = ({ folder, canUpload, onUploa
         title="Lokal"
         accent="blue"
         path={path}
+        paths={LOCAL_PATHS}
         isLoading={isLoading}
         onNavigate={load}
-        onSubmitPath={(input) => load(resolvePathInput(path, input, home))}
+        onSubmitPath={(input) => load(LOCAL_PATHS.resolve(path, input, home))}
         onLeavePath={focusList}
         onGoUp={goUp}
         onReload={() => load(path)}
       />
       <FileFilterBar
         inputRef={filterRef}
-        label="Dateien auf diesem Mac filtern"
+        label={`Dateien auf ${SYSTEM_WORDS.thisComputer} filtern`}
         accent="blue"
         state={state}
         onLeave={focusList}
       />
       <FileList
         listRef={listRef}
-        label="Dateien auf diesem Mac"
+        label={`Dateien auf ${SYSTEM_WORDS.thisComputer}`}
         accent="blue"
         state={state}
         hasPermissions={false}

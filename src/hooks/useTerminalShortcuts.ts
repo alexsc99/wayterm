@@ -2,6 +2,8 @@ import React, { useEffect } from 'react';
 import type { Terminal } from '@xterm/xterm';
 import type { Pane, SplitLayout, Workspace } from '../components/terminal/model';
 import { neighborPane, type PaneDirection } from '../components/terminal/workspace';
+import { IS_WINDOWS } from '../utils/platform';
+import { shortcutKeys } from '../utils/shortcuts';
 
 const ARROW_DIRECTIONS: Record<string, PaneDirection> = { ArrowLeft: 'left', ArrowRight: 'right', ArrowUp: 'up', ArrowDown: 'down' };
 
@@ -34,18 +36,27 @@ export interface TerminalKeyActions {
   openCommandEditor: () => void;
 }
 
-/** macOS native keybinding handling for one xterm instance (attachCustomKeyEventHandler); actions are read at key time. */
+/**
+ * Shortcuts for one xterm instance (attachCustomKeyEventHandler); actions are read at key time. They are described as
+ * on macOS, `shortcutKeys` knows those of Windows.
+ */
 export function createTerminalKeyHandler(term: Terminal, sessionId: string, actionsRef: { readonly current: TerminalKeyActions }) {
   return (e: KeyboardEvent) => {
     if (e.type !== 'keydown') return true;
     const actions = actionsRef.current;
     if (actions.switchSessionByKey(e)) return false;
 
+    const keys = shortcutKeys(e, {
+      isInShell: true,
+      hasSelection: term.hasSelection(),
+      isSplit: actions.workspaceRef.current.layout !== 'single',
+    });
+
     // Cmd+Left/Right/Backspace, Alt+Left/Right: line start/end, delete line, word jumps
-    const plainModifiers = !e.shiftKey && !e.ctrlKey;
-    const textKey = plainModifiers && e.metaKey && !e.altKey
-      ? CMD_TEXT_KEYS[e.code]
-      : plainModifiers && e.altKey && !e.metaKey ? ALT_TEXT_KEYS[e.code] : undefined;
+    const plainModifiers = !keys.shiftKey && !keys.ctrlKey;
+    const textKey = plainModifiers && keys.metaKey && !keys.altKey
+      ? CMD_TEXT_KEYS[keys.code]
+      : plainModifiers && keys.altKey && !keys.metaKey ? ALT_TEXT_KEYS[keys.code] : undefined;
     if (textKey) {
       e.preventDefault();
       term.input(textKey, true);
@@ -53,9 +64,9 @@ export function createTerminalKeyHandler(term: Terminal, sessionId: string, acti
     }
 
     // Cmd+Up/Down: previous/next prompt (shell integration), otherwise top/bottom of the scrollback
-    if (plainModifiers && e.metaKey && !e.altKey && (e.code === 'ArrowUp' || e.code === 'ArrowDown')) {
+    if (plainModifiers && keys.metaKey && !keys.altKey && (keys.code === 'ArrowUp' || keys.code === 'ArrowDown')) {
       e.preventDefault();
-      const direction = e.code === 'ArrowUp' ? -1 : 1;
+      const direction = keys.code === 'ArrowUp' ? -1 : 1;
       if (!actions.jumpToPrompt(sessionId, direction)) {
         if (direction < 0) term.scrollToTop();
         else term.scrollToBottom();
@@ -64,14 +75,14 @@ export function createTerminalKeyHandler(term: Terminal, sessionId: string, acti
     }
 
     // Cmd+Shift+A: copy the output of the last command
-    if (e.metaKey && e.shiftKey && !e.altKey && e.code === 'KeyA') {
+    if (keys.metaKey && keys.shiftKey && !keys.altKey && keys.code === 'KeyA') {
       e.preventDefault();
       actions.copyLastOutput(sessionId);
       return false;
     }
 
     // Cmd+Alt+P: send the stored password of the SSH host (e.g. at a sudo prompt)
-    if (e.metaKey && e.altKey && !e.shiftKey && e.code === 'KeyP') {
+    if (keys.metaKey && keys.altKey && !keys.shiftKey && keys.code === 'KeyP') {
       e.preventDefault();
       e.stopPropagation();
       actions.sendPassword(sessionId);
@@ -79,7 +90,7 @@ export function createTerminalKeyHandler(term: Terminal, sessionId: string, acti
     }
 
     // Cmd+E: command editor
-    if (e.metaKey && !e.altKey && !e.shiftKey && e.code === 'KeyE') {
+    if (keys.metaKey && !keys.altKey && !keys.shiftKey && keys.code === 'KeyE') {
       e.preventDefault();
       e.stopPropagation();
       actions.openCommandEditor();
@@ -87,7 +98,7 @@ export function createTerminalKeyHandler(term: Terminal, sessionId: string, acti
     }
 
     // Cmd+Shift+P: Open Command Palette
-    if (e.metaKey && e.shiftKey && e.code === 'KeyP') {
+    if (keys.metaKey && keys.shiftKey && keys.code === 'KeyP') {
       e.preventDefault();
       e.stopPropagation();
       actions.onOpenCommandPaletteRef.current?.();
@@ -95,15 +106,15 @@ export function createTerminalKeyHandler(term: Terminal, sessionId: string, acti
     }
 
     // Cmd+D / Cmd+Shift+D: Split terminal columns / rows
-    if (e.metaKey && !e.altKey && e.code === 'KeyD') {
+    if (keys.metaKey && !keys.altKey && keys.code === 'KeyD') {
       e.preventDefault();
       e.stopPropagation();
-      actions.changeLayout(e.shiftKey ? 'rows' : 'columns');
+      actions.changeLayout(keys.shiftKey ? 'rows' : 'columns');
       return false;
     }
 
     // Cmd+Alt+G: 2x2 grid
-    if (e.metaKey && e.altKey && !e.shiftKey && e.code === 'KeyG') {
+    if (keys.metaKey && keys.altKey && !keys.shiftKey && keys.code === 'KeyG') {
       e.preventDefault();
       e.stopPropagation();
       actions.changeLayout('grid');
@@ -111,8 +122,8 @@ export function createTerminalKeyHandler(term: Terminal, sessionId: string, acti
     }
 
     // Cmd+Alt+Arrows: Move focus to the neighbouring split pane
-    const direction = ARROW_DIRECTIONS[e.code];
-    if (e.metaKey && e.altKey && direction && actions.workspaceRef.current.layout !== 'single') {
+    const direction = ARROW_DIRECTIONS[keys.code];
+    if (keys.metaKey && keys.altKey && direction && actions.workspaceRef.current.layout !== 'single') {
       e.preventDefault();
       e.stopPropagation();
       const workspace = actions.workspaceRef.current;
@@ -122,15 +133,17 @@ export function createTerminalKeyHandler(term: Terminal, sessionId: string, acti
     }
 
     // Cmd+C: Copy if selection exists, otherwise let it pass
-    if (e.metaKey && e.code === 'KeyC') {
+    if (keys.metaKey && keys.code === 'KeyC') {
       if (term.hasSelection()) {
         void actions.copyTextToClipboard(term.getSelection(), true);
+        // So that the next Ctrl+C interrupts the program again.
+        if (IS_WINDOWS) term.clearSelection();
         return false;
       }
     }
 
     // Cmd+V: Paste from clipboard (with multiline guard), and only once: the menu bar has the same shortcut
-    if (e.metaKey && e.code === 'KeyV') {
+    if (keys.metaKey && keys.code === 'KeyV') {
       e.preventDefault();
       void actions.readTextFromClipboard().then((text) => {
         if (text) {
@@ -141,7 +154,7 @@ export function createTerminalKeyHandler(term: Terminal, sessionId: string, acti
     }
 
     // Cmd+K: Clear screen
-    if (e.metaKey && e.code === 'KeyK') {
+    if (keys.metaKey && keys.code === 'KeyK') {
       e.preventDefault();
       e.stopPropagation();
       term.clear();
@@ -149,7 +162,7 @@ export function createTerminalKeyHandler(term: Terminal, sessionId: string, acti
     }
 
     // Cmd+T: New tab (Local Terminal)
-    if (e.metaKey && e.code === 'KeyT') {
+    if (keys.metaKey && keys.code === 'KeyT') {
       e.preventDefault();
       e.stopPropagation();
       actions.onNewLocalSessionRef.current();
@@ -157,7 +170,7 @@ export function createTerminalKeyHandler(term: Terminal, sessionId: string, acti
     }
 
     // Cmd+W: Close current session tab
-    if (e.metaKey && e.code === 'KeyW') {
+    if (keys.metaKey && keys.code === 'KeyW') {
       e.preventDefault();
       e.stopPropagation();
       actions.onCloseSessionRef.current(sessionId);
@@ -165,35 +178,35 @@ export function createTerminalKeyHandler(term: Terminal, sessionId: string, acti
     }
 
     // Cmd+F: Open in-terminal search overlay
-    if (e.metaKey && e.code === 'KeyF') {
+    if (keys.metaKey && keys.code === 'KeyF') {
       e.preventDefault();
       actions.openSearchOverlay();
       return false;
     }
 
     // Escape: Close search overlay if open
-    if (e.key === 'Escape' && actions.isSearchOpenRef.current) {
+    if (keys.key === 'Escape' && actions.isSearchOpenRef.current) {
       e.preventDefault();
       actions.closeSearchOverlay();
       return false;
     }
 
     // Cmd+= or Cmd+Plus: Zoom In
-    if (e.metaKey && (e.key === '=' || e.key === '+' || e.code === 'Equal')) {
+    if (keys.metaKey && (keys.key === '=' || keys.key === '+' || keys.code === 'Equal')) {
       e.preventDefault();
       actions.setFontSize((prev) => Math.min(24, prev + 1));
       return false;
     }
 
     // Cmd+- or Cmd+Minus: Zoom Out
-    if (e.metaKey && (e.key === '-' || e.code === 'Minus')) {
+    if (keys.metaKey && (keys.key === '-' || keys.code === 'Minus')) {
       e.preventDefault();
       actions.setFontSize((prev) => Math.max(10, prev - 1));
       return false;
     }
 
     // Cmd+0: Reset Zoom
-    if (e.metaKey && (e.key === '0' || e.code === 'Digit0')) {
+    if (keys.metaKey && (keys.key === '0' || keys.code === 'Digit0')) {
       e.preventDefault();
       actions.setFontSize(13);
       return false;
@@ -229,17 +242,18 @@ export function useTerminalShortcuts(isVisible: boolean, actions: GlobalShortcut
         }
         actions.closePopovers();
       }
-      if (e.metaKey && !e.altKey && e.code === 'KeyD') {
+      const keys = shortcutKeys(e, { isInShell: Boolean(target?.closest('.xterm')) });
+      if (keys.metaKey && !keys.altKey && keys.code === 'KeyD') {
         e.preventDefault();
-        actions.changeLayout(e.shiftKey ? 'rows' : 'columns');
+        actions.changeLayout(keys.shiftKey ? 'rows' : 'columns');
         return;
       }
-      if (e.metaKey && e.altKey && !e.shiftKey && e.code === 'KeyG') {
+      if (keys.metaKey && keys.altKey && !keys.shiftKey && keys.code === 'KeyG') {
         e.preventDefault();
         actions.changeLayout('grid');
         return;
       }
-      if (e.metaKey && e.code === 'KeyF') {
+      if (keys.metaKey && keys.code === 'KeyF') {
         e.preventDefault();
         actions.openSearchOverlay();
         return;
@@ -247,13 +261,13 @@ export function useTerminalShortcuts(isVisible: boolean, actions: GlobalShortcut
       const activeElem = document.activeElement;
       const isInsideTerm = activeElem?.closest('.xterm');
       if (!isInsideTerm) {
-        if (e.metaKey && (e.key === '=' || e.key === '+' || e.code === 'Equal')) {
+        if (keys.metaKey && (keys.key === '=' || keys.key === '+' || keys.code === 'Equal')) {
           e.preventDefault();
           actions.setFontSize((prev) => Math.min(24, prev + 1));
-        } else if (e.metaKey && (e.key === '-' || e.code === 'Minus')) {
+        } else if (keys.metaKey && (keys.key === '-' || keys.code === 'Minus')) {
           e.preventDefault();
           actions.setFontSize((prev) => Math.max(10, prev - 1));
-        } else if (e.metaKey && (e.key === '0' || e.code === 'Digit0')) {
+        } else if (keys.metaKey && (keys.key === '0' || keys.code === 'Digit0')) {
           e.preventDefault();
           actions.setFontSize(13);
         }

@@ -10,6 +10,7 @@ import { hostWithKey, messageOf, testKeyLogin, usesKey, type LoginCheck } from '
 import { HostName } from './commands/HostName';
 import { handleModalKeys, useModalFocus } from './hosts/modalFocus';
 import { LoginDialogError, ServerText } from './LoginDialogFrame';
+import { SYSTEM_WORDS } from '../utils/platform';
 
 interface DeployKeyModalProps {
   sshKey: SSHKeyFile;
@@ -322,7 +323,7 @@ export const DeployKeyModal: React.FC<DeployKeyModalProps> = ({ sshKey, hosts, w
             <>
               <p className="text-xs text-zinc-400 leading-relaxed">
                 Wayterm trägt den öffentlichen Schlüssel auf dem Server in ~/.ssh/authorized_keys ein. Der private Schlüssel bleibt auf
-                diesem Mac.
+                {SYSTEM_WORDS.thisComputer}.
               </p>
               {progress.error && <Failure error={progress.error} />}
               <HostChoice

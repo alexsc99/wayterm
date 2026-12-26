@@ -27,6 +27,7 @@ import {
 } from '../../utils/transferQueue';
 import { ProductionBadge } from '../hosts/ProductionBadge';
 import { IconButton } from './IconButton';
+import { SYSTEM_WORDS } from '../../utils/platform';
 
 /** Of thousands of transfers the list only shows the ones that matter now. */
 const MAX_SHOWN = 100;
@@ -36,7 +37,7 @@ const numberFormat = new Intl.NumberFormat('de-DE');
 const KINDS: Readonly<Record<TransferKind, { icon: LucideIcon; name: string }>> = {
   upload: { icon: Upload, name: 'Hochladen' },
   download: { icon: Download, name: 'Herunterladen' },
-  prepare: { icon: FolderOutput, name: 'Für den Finder bereitstellen' },
+  prepare: { icon: FolderOutput, name: `Für den ${SYSTEM_WORDS.fileManager} bereitstellen` },
 };
 
 const STATES: Readonly<Record<Exclude<TransferJob['state'], 'running'>, { icon: LucideIcon; name: string; color: string }>> = {

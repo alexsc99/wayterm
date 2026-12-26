@@ -1,6 +1,5 @@
 import { useMemo, useState } from 'react';
 import {
-  entryTowards,
   loadFileView,
   nextSort,
   saveFileView,
@@ -11,6 +10,7 @@ import {
   type FileView,
 } from '../../utils/fileList';
 import { activeOnly, keepExisting, NO_SELECTION, type FileSelection } from '../../utils/fileSelection';
+import { LOCAL_PATHS, POSIX_PATHS } from '../../utils/localPath';
 
 const pathsOf = (files: readonly FileItem[]): string[] => files.map(({ path }) => path);
 
@@ -52,7 +52,7 @@ export function useFileView<T extends FileItem>(side: FilePaneSide, hostId: stri
     if (folder.path !== path || folder.hostId !== hostId) {
       setFilter('');
       // After „one up“ the keyboard is at the folder one has come from.
-      const origin = folder.hostId === hostId ? entryTowards(path, folder.path) : null;
+      const origin = folder.hostId === hostId ? (side === 'local' ? LOCAL_PATHS : POSIX_PATHS).entryTowards(path, folder.path) : null;
       setSelection(activeOnly(files.some((file) => file.path === origin) ? origin : null));
     } else {
       setSelection(keepExisting(selection, pathsOf(visibleFiles(folder.files, view, filter).rows), pathsOf(files)));

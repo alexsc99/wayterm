@@ -4,6 +4,7 @@ import os from 'os';
 import * as pty from 'node-pty';
 import { app, WebContents } from 'electron';
 import { FlowController } from './FlowControl';
+import { localShell } from './localShell';
 import { sessionLog } from './SessionLogService';
 import { prepareLocalShell, type ShellLaunch } from './shellIntegration';
 
@@ -44,6 +45,7 @@ export class LocalTerminalService {
   private terminals = new Map<string, TerminalSession>();
 
   private ensureSpawnHelperExecutable(): void {
+    if (process.platform === 'win32') return;
     try {
       const dynamicArch = `${process.platform}-${process.arch}`;
       const archDirs = [dynamicArch];
@@ -121,13 +123,13 @@ export class LocalTerminalService {
 
     this.ensureSpawnHelperExecutable();
 
-    const shell = process.env.SHELL || '/bin/zsh';
+    const shell = localShell(process.env);
     const home = process.env.HOME || os.homedir();
 
     let integration: ShellLaunch | null = null;
     if (options.shellIntegration) {
       try {
-        integration = prepareLocalShell(shell, path.join(app.getPath('userData'), 'shell-integration'), process.env);
+        integration = prepareLocalShell(shell.file, path.join(app.getPath('userData'), 'shell-integration'), process.env);
       } catch (err) {
         // Unwritable integration directory: start the shell without integration.
         console.warn('Shell-Integration nicht verfügbar:', err);
@@ -140,7 +142,7 @@ export class LocalTerminalService {
 
     let ptyProcess: pty.IPty;
     try {
-      ptyProcess = pty.spawn(shell, integration?.args ?? ['--login'], {
+      ptyProcess = pty.spawn(shell.file, integration?.args ?? shell.args, {
         name: 'xterm-256color',
         cols: cols || 80,
         rows: rows || 24,
@@ -265,7 +267,8 @@ export class LocalTerminalService {
       }
       const forceKillTimer = setTimeout(() => {
         try {
-          if (!session.exited && session.process.pid > 0) {
+          // Windows knows no signals, there the first one was enough.
+          if (process.platform !== 'win32' && !session.exited && session.process.pid > 0) {
             process.kill(session.process.pid, 0);
             session.process.kill('SIGKILL');
           }
@@ -295,7 +298,7 @@ export class LocalTerminalService {
       }
       const forceKillTimer = setTimeout(() => {
         try {
-          if (!session.exited && session.process.pid > 0) {
+          if (process.platform !== 'win32' && !session.exited && session.process.pid > 0) {
             process.kill(session.process.pid, 0);
             session.process.kill('SIGKILL');
           }

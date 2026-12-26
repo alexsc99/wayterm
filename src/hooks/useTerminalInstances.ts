@@ -12,6 +12,8 @@ import type { HighlightRule } from '../utils/highlightRules';
 import type { SessionMeta, TerminalBridge, TerminalInstance, TerminalNoticeTone, Workspace } from '../components/terminal/model';
 import { ShellIntegrationTracker, type FinishedCommand } from '../components/terminal/shellIntegration';
 import { createTerminalKeyHandler, type TerminalKeyActions } from './useTerminalShortcuts';
+import { IS_WINDOWS, windowsPty } from '../utils/platform';
+import { hasCommandKey } from '../utils/shortcuts';
 
 /** Scrollback lines kept in a restore snapshot. */
 const SNAPSHOT_SCROLLBACK = 5000;
@@ -230,7 +232,7 @@ export function useTerminalInstances(options: TerminalInstancesOptions) {
 
       const currentSettings = settingsRef.current;
       const openLink = (event: MouseEvent, uri: string) => {
-        if (settingsRef.current.openLinksWithCmdClick && !event.metaKey) return;
+        if (settingsRef.current.openLinksWithCmdClick && !hasCommandKey(event)) return;
         void window.electronAPI?.openExternalUrl(uri);
       };
       const term = new Terminal({
@@ -245,6 +247,7 @@ export function useTerminalInstances(options: TerminalInstancesOptions) {
         allowProposedApi: true,
         // Exit-status marks of shell integration.
         overviewRulerWidth: 8,
+        ...(session.type === 'local' ? { windowsPty: windowsPty() } : {}),
         theme: { ...terminalThemeRef.current },
         // Links that programs mark as such (OSC 8). xterm itself would open them in a window of the app.
         linkHandler: { activate: openLink },
@@ -277,7 +280,9 @@ export function useTerminalInstances(options: TerminalInstancesOptions) {
         onCommandFinished: (command) => latestRef.current.onCommandFinished(session.id, command),
       });
       const titleDisposable = term.onTitleChange((title) => {
-        latestRef.current.updateSessionMeta(session.id, { title: title.trim() || undefined });
+        // Without a title of its own a program gets its path on Windows, `C:\\…\\pwsh.exe`, which says nothing in a tab.
+        const isProgramPath = IS_WINDOWS && session.type === 'local' && /\.exe\s*$/i.test(title);
+        latestRef.current.updateSessionMeta(session.id, { title: isProgramPath ? undefined : title.trim() || undefined });
       });
       // OSC 52: clipboard writes only (queries are never answered), behind a setting.
       const osc52Disposable = term.parser.registerOscHandler(52, (data) => {

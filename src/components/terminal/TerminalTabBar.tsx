@@ -4,6 +4,7 @@ import type { SSHHost, SSHSession } from '../../types';
 import { HOST_COLOR_CLASSES, HOST_COLOR_NAMES } from '../../utils/hostGroups';
 import { ProductionBadge } from '../hosts/ProductionBadge';
 import { describeReconnect, type PaneSessions, type SessionConnectionState } from './model';
+import { shortcutName } from '../../utils/shortcuts';
 
 interface TerminalTabBarProps {
   sessions: SSHSession[];
@@ -182,7 +183,7 @@ export const TerminalTabBar: React.FC<TerminalTabBarProps> = ({
               <button
                 type="button"
                 aria-label={`Sitzung ${session.title} schließen`}
-                title="Tab schließen (⌘W)"
+                title={`Tab schließen (${shortcutName('⌘W', 'shell')})`}
                 onClick={() => onCloseSession(session.id)}
                 className="p-1 rounded hover:bg-zinc-700 cursor-pointer"
               ><X className="w-3 h-3" /></button>

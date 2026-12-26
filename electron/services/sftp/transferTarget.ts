@@ -1,6 +1,7 @@
 import fs from 'fs';
 import path from 'path';
 import { SCPTarget, SCPTransferOptions } from '../../../src/types';
+import { localFileName } from '../../../src/utils/localPath';
 import { expandLocalPath } from './localTree';
 import { execConfirmed } from './remoteExec';
 import { findExistingNames, listNames, pathKind, PathKind } from './remoteFileOps';
@@ -49,11 +50,14 @@ export async function resolveTransferTarget(
   const targetKind = await kindAtTarget(target);
 
   if (sourceKind === 'file') {
-    const isFolderPath = targetKind === 'directory' || (isUpload ? remotePath : localPath).endsWith('/');
-    const file = isFolderPath ? path.join(target, path.basename(source)) : target;
+    const isFolderPath = targetKind === 'directory' || (isUpload ? remotePath.endsWith('/') : /[\\/]$/.test(localPath));
+    // The two sides may write their paths differently.
+    const { join, dirname, basename } = isUpload ? path.posix : path;
+    const name = isUpload ? path.basename(source) : localFileName(path.posix.basename(source));
+    const file = isFolderPath ? join(target, name) : target;
     const fileKind = isFolderPath ? await kindAtTarget(file) : targetKind;
     if (fileKind === 'directory') throw new Error(`Am Ziel gibt es einen Ordner mit dem Namen der Datei: ${file}`);
-    return { ...common, path: file, directory: path.dirname(file), existingNames: fileKind ? [path.basename(file)] : [] };
+    return { ...common, path: file, directory: dirname(file), existingNames: fileKind ? [basename(file)] : [] };
   }
 
   if (targetKind === 'file') throw new Error(`Das Ziel ist eine Datei, kein Ordner: ${target}`);
@@ -61,7 +65,7 @@ export async function resolveTransferTarget(
   if (targetKind === 'directory') {
     existingNames = isUpload
       ? await findExistingNames(server!, target, (await fs.promises.readdir(local)).filter((name) => name !== '.DS_Store'))
-      : (await listNames(server!, source)).filter((name) => localKind(path.join(target, name)));
+      : (await listNames(server!, source)).filter((name) => localKind(path.join(target, localFileName(name))));
   }
   return { ...common, path: target, directory: target, existingNames };
 }

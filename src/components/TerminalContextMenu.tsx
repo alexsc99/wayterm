@@ -14,6 +14,7 @@ import {
   SquareTerminal,
   TextSelect,
 } from 'lucide-react';
+import { shortcutName } from '../utils/shortcuts';
 
 interface TerminalContextMenuProps {
   x: number;
@@ -115,31 +116,31 @@ export const TerminalContextMenu: React.FC<TerminalContextMenuProps> = ({
       style={{ position: 'fixed', left, top, zIndex: 1100 }}
       className="w-60 bg-zinc-900 border border-zinc-700 rounded-xl shadow-2xl py-1 overflow-hidden"
     >
-      <Item icon={Copy} label="Kopieren" shortcut="⌘C" disabled={!hasSelection} onClick={onCopy} />
-      <Item icon={Clipboard} label="Einfügen" shortcut="⌘V" onClick={onPaste} />
+      <Item icon={Copy} label="Kopieren" shortcut={shortcutName('⌘C', 'shell')} disabled={!hasSelection} onClick={onCopy} />
+      <Item icon={Clipboard} label="Einfügen" shortcut={shortcutName('⌘V', 'shell')} onClick={onPaste} />
       <Item icon={Copy} label="Alles markieren" onClick={onSelectAll} />
       <Item
         icon={TextSelect}
         label="Ausgabe des letzten Befehls kopieren"
-        shortcut="⌘⇧A"
+        shortcut={shortcutName('⌘⇧A', 'shell')}
         disabled={!hasShellIntegration}
         onClick={onCopyLastOutput}
       />
       <div className="my-1 border-t border-zinc-800" />
-      <Item icon={SquareTerminal} label="Befehlseditor" shortcut="⌘E" onClick={onOpenCommandEditor} />
+      <Item icon={SquareTerminal} label="Befehlseditor" shortcut={shortcutName('⌘E', 'shell')} onClick={onOpenCommandEditor} />
       {canSendPassword && (
-        <Item icon={KeyRound} label="Passwort senden" shortcut="⌘⌥P" disabled={!isConnected} onClick={onSendPassword} />
+        <Item icon={KeyRound} label="Passwort senden" shortcut={shortcutName('⌘⌥P', 'shell')} disabled={!isConnected} onClick={onSendPassword} />
       )}
       <div className="my-1 border-t border-zinc-800" />
-      <Item icon={Search} label="Suchen" shortcut="⌘F" onClick={onSearch} />
-      <Item icon={Trash2} label="Terminal leeren" shortcut="⌘K" onClick={onClear} />
+      <Item icon={Search} label="Suchen" shortcut={shortcutName('⌘F', 'shell')} onClick={onSearch} />
+      <Item icon={Trash2} label="Terminal leeren" shortcut={shortcutName('⌘K', 'shell')} onClick={onClear} />
       <Item icon={Download} label="Verlauf speichern …" onClick={onSaveLog} />
       <div className="my-1 border-t border-zinc-800" />
       {!isConnected && <Item icon={RefreshCw} label="Neu verbinden" onClick={onReconnect} />}
       <Item icon={CopyPlus} label="Sitzung duplizieren" onClick={onDuplicate} />
-      <Item icon={SplitSquareHorizontal} label="Vertikal teilen" shortcut="⌘D" onClick={onSplitColumns} />
-      <Item icon={SplitSquareVertical} label="Horizontal teilen" shortcut="⌘⇧D" onClick={onSplitRows} />
-      <Item icon={Grid2x2} label="Raster 2×2" shortcut="⌘⌥G" onClick={onSplitGrid} />
+      <Item icon={SplitSquareHorizontal} label="Vertikal teilen" shortcut={shortcutName('⌘D', 'shell')} onClick={onSplitColumns} />
+      <Item icon={SplitSquareVertical} label="Horizontal teilen" shortcut={shortcutName('⌘⇧D', 'shell')} onClick={onSplitRows} />
+      <Item icon={Grid2x2} label="Raster 2×2" shortcut={shortcutName('⌘⌥G', 'shell')} onClick={onSplitGrid} />
     </div>
   );
 };

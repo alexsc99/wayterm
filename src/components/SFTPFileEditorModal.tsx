@@ -2,6 +2,7 @@ import React, { useState, useRef } from 'react';
 import { FileText, Save, X, Check, AlertCircle, RefreshCw } from 'lucide-react';
 import { handleModalKeys } from './hosts/modalFocus';
 import { ProductionBadge } from './hosts/ProductionBadge';
+import { hasCommandKey, shortcutName } from '../utils/shortcuts';
 
 interface SFTPFileEditorModalProps {
   onClose: () => void;
@@ -92,7 +93,7 @@ export const SFTPFileEditorModal: React.FC<SFTPFileEditorModalProps> = ({
   };
 
   const handleKeyDown = (e: React.KeyboardEvent<HTMLElement>) => {
-    if (e.metaKey && e.key === 's') {
+    if (hasCommandKey(e) && e.key.toLowerCase() === 's') {
       e.preventDefault();
       void handleSave();
     }
@@ -160,7 +161,7 @@ export const SFTPFileEditorModal: React.FC<SFTPFileEditorModalProps> = ({
                   ? 'bg-blue-600 hover:bg-blue-500 text-white shadow-sm'
                   : 'bg-zinc-800 text-zinc-500 cursor-not-allowed'
               }`}
-              title="Speichern (⌘S)"
+              title={`Speichern (${shortcutName('⌘S')})`}
             >
               {isSaving ? (
                 <RefreshCw className="w-3.5 h-3.5 animate-spin" />
@@ -168,7 +169,7 @@ export const SFTPFileEditorModal: React.FC<SFTPFileEditorModalProps> = ({
                 <Save className="w-3.5 h-3.5" />
               )}
               <span>Speichern</span>
-              <span className="text-[10px] opacity-70 font-mono ml-0.5">⌘S</span>
+              <span className="text-[10px] opacity-70 font-mono ml-0.5">{shortcutName('⌘S')}</span>
             </button>
 
             <button
@@ -241,7 +242,7 @@ export const SFTPFileEditorModal: React.FC<SFTPFileEditorModalProps> = ({
           <div className="flex items-center gap-2 text-zinc-400">
             <span>Tab = 2 Leerzeichen</span>
             <span>&bull;</span>
-            <span>⌘S zum Speichern</span>
+            <span>{shortcutName('⌘S')} zum Speichern</span>
           </div>
         </div>
 

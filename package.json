@@ -1,19 +1,20 @@
 {
   "name": "wayterm",
-  "version": "1.11.0",
-  "description": "Modern SSH, SFTP, and Key Manager for macOS",
+  "version": "1.12.0",
+  "description": "SSH, SFTP and key manager for macOS and Windows",
   "main": "dist-electron/main.js",
   "scripts": {
     "dev": "vite",
     "build": "tsc && vite build",
     "start": "electron .",
     "dist": "npm run build && electron-builder --mac --dir && sh build/sign-app.sh release.noindex/mac-arm64/Wayterm.app",
+    "dist:win": "npm run build && electron-builder --win --publish never",
     "install:app": "npm run dist && rm -rf /Applications/Wayterm.app && cp -R release.noindex/mac-arm64/Wayterm.app /Applications/Wayterm.app && sh build/sign-app.sh /Applications/Wayterm.app && rm -rf release.noindex/mac-arm64",
     "signing:setup": "sh build/create-signing-identity.sh",
     "lint": "eslint .",
     "test": "vitest run",
     "icon": "electron build/render-icon.cjs",
-    "postinstall": "chmod +x node_modules/node-pty/prebuilds/darwin-arm64/spawn-helper 2>/dev/null || true"
+    "postinstall": "node build/postinstall.cjs"
   },
   "build": {
     "appId": "com.wayterm.app",
@@ -35,17 +36,59 @@
       "icon": "build/icon.icns",
       "hardenedRuntime": true,
       "gatekeeperAssess": false,
-      "identity": null
+      "identity": null,
+      "files": [
+        "dist/**/*",
+        "dist-electron/**/*",
+        "package.json",
+        "!**/*.pdb",
+        "!**/node_modules/node-pty/{deps,third_party,scripts,src}/**",
+        "!**/node_modules/node-pty/prebuilds/win32-*/**",
+        "!**/node_modules/@serialport/bindings-cpp/prebuilds/{android,linux,win32}*/**"
+      ]
+    },
+    "win": {
+      "target": [
+        {
+          "target": "nsis",
+          "arch": [
+            "x64"
+          ]
+        },
+        {
+          "target": "zip",
+          "arch": [
+            "x64"
+          ]
+        }
+      ],
+      "icon": "build/icon.png",
+      "artifactName": "Wayterm-${version}-Windows.${ext}",
+      "files": [
+        "dist/**/*",
+        "dist-electron/**/*",
+        "package.json",
+        "!**/*.pdb",
+        "!**/node_modules/node-pty/{deps,third_party,scripts,src}/**",
+        "!**/node_modules/node-pty/prebuilds/{darwin-*,win32-arm64}/**",
+        "!**/node_modules/@serialport/bindings-cpp/prebuilds/{android,darwin,linux}*/**",
+        "!**/node_modules/@serialport/bindings-cpp/prebuilds/win32-{arm64,ia32}/**"
+      ]
+    },
+    "nsis": {
+      "oneClick": false,
+      "perMachine": false,
+      "allowToChangeInstallationDirectory": true,
+      "language": "1031",
+      "installerLanguages": [
+        "de_DE"
+      ],
+      "artifactName": "Wayterm-${version}-Windows-Setup.${ext}"
     },
     "asarUnpack": [
       "**/node-pty/**/*",
       "**/@serialport/**/*",
       "**/serialport/**/*"
-    ],
-    "files": [
-      "dist/**/*",
-      "dist-electron/**/*",
-      "package.json"
     ]
   },
   "dependencies": {

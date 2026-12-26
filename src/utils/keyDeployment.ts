@@ -18,7 +18,13 @@ export const messageOf = (error: unknown): string => (error instanceof Error ? e
 
 /** `keyPath` comes from the list of keys and is absolute. In a host it may begin with `~`. */
 const isSameKeyFile = (hostPath: string | undefined, keyPath: string): boolean =>
-  hostPath?.replace(/^~(?=\/)/, keyPath.replace(/\/\.ssh\/.*$/, '')) === keyPath;
+  {
+  const home = keyPath.replace(/[\\/]\.ssh[\\/].*$/, '');
+  // Windows takes both kinds of slashes.
+  const isWindowsPath = keyPath.includes('\\');
+  const full = hostPath?.replace(/^~(?=[\\/])/, () => home);
+  return (isWindowsPath ? full?.replace(/\//g, '\\') : full) === keyPath;
+};
 
 export const usesKey = (host: SSHHost, keyPath: string): boolean => host.authType === 'key' && isSameKeyFile(host.keyPath, keyPath);
 

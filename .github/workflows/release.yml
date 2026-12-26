@@ -1,0 +1,88 @@
+# Baut Wayterm für macOS und Windows und legt beides in ein Release, sobald ein Versions-Tag gepusht wird:
+#   git tag v1.12.0 && git push origin v1.12.0
+# Von Hand gestartet entstehen nur die Dateien des Laufs, kein Release.
+name: Release
+
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  mac:
+    # Für macos-latest gibt es oft lange keinen freien Rechner.
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: npm run lint
+      - run: npm test
+      - run: npm run dist
+      - name: Paket schnüren
+        run: |
+          version=$(node -p "require('./package.json').version")
+          ditto -c -k --keepParent release.noindex/mac-arm64/Wayterm.app "Wayterm-$version-Mac.zip"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: mac
+          path: Wayterm-*-Mac.zip
+          if-no-files-found: error
+
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      # Die übrigen Tests brauchen eine Unix-Shell und einen sshd und laufen auf dem Mac.
+      - run: npx vitest run tests/windows.test.ts
+      - run: npx vitest run tests/folderDownload.test.ts -t "auf Windows"
+      - run: npm run dist:win
+      - name: Startet die App?
+        shell: pwsh
+        run: |
+          $env:SMOKE_TEST = '1'
+          $app = Start-Process release.noindex\win-unpacked\Wayterm.exe -PassThru
+          if (-not $app.WaitForExit(60000)) { $app.Kill(); throw 'Die App hat sich nicht beendet.' }
+          if ($app.ExitCode -ne 0) { throw "Die App endete mit Code $($app.ExitCode)." }
+      - uses: actions/upload-artifact@v7
+        with:
+          name: windows
+          path: |
+            release.noindex/Wayterm-*-Windows-Setup.exe
+            release.noindex/Wayterm-*-Windows.zip
+          if-no-files-found: error
+
+  release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [mac, windows]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          path: pakete
+          merge-multiple: true
+      - name: Passt der Tag zur Version?
+        run: test "$GITHUB_REF_NAME" = "v$(node -p "require('./package.json').version")"
+      - name: Prüfsummen
+        run: cd pakete && sha256sum * | tee SHA256SUMS.txt
+      - name: Release anlegen
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          notes=".github/releases/$GITHUB_REF_NAME.md"
+          if [ -f "$notes" ]; then set -- --notes-file "$notes"; else set -- --generate-notes; fi
+          gh release create "$GITHUB_REF_NAME" pakete/* --title "Wayterm ${GITHUB_REF_NAME#v}" "$@"

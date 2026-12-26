@@ -3,6 +3,7 @@ import { Play } from 'lucide-react';
 import { countServers } from '../../utils/hostCommandRun';
 import { pressOnce } from './pressOnce';
 import { SnippetPicker } from './SnippetPicker';
+import { hasCommandKey, shortcutName } from '../../utils/shortcuts';
 
 const TIME_LIMITS = [
   { ms: 30_000, label: '30 Sekunden' },
@@ -75,7 +76,7 @@ export const CommandForm: React.FC<CommandFormProps> = ({
         value={command}
         onChange={(e) => onCommandChange(e.target.value)}
         onKeyDown={(e) => {
-          if (e.key !== 'Enter' || !e.metaKey) return;
+          if (e.key !== 'Enter' || !hasCommandKey(e)) return;
           e.preventDefault();
           if (!e.repeat) run();
         }}
@@ -110,7 +111,7 @@ export const CommandForm: React.FC<CommandFormProps> = ({
           // Not `disabled`: the focus would be lost as soon as the command starts.
           aria-disabled={obstacle !== undefined}
           aria-describedby={obstacle && `${id}-obstacle`}
-          title="⌘↵"
+          title={shortcutName('⌘↵')}
           className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium bg-blue-600 text-white transition-colors ${
             obstacle ? 'opacity-50 cursor-default' : 'hover:bg-blue-500'
           }`}

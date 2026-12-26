@@ -22,6 +22,7 @@ import {
 import type { SSHHost, SSHSession, SerialConfig } from '../../types';
 import { keepTerminalFocus } from './keepFocus';
 import { paneCount, type SplitLayout } from './model';
+import { shortcutName } from '../../utils/shortcuts';
 
 const getSerialBadgeText = (config?: SerialConfig) => {
   if (!config) return 'Serial';
@@ -34,10 +35,10 @@ const getSerialBadgeText = (config?: SerialConfig) => {
 
 const LAYOUT_OPTIONS: readonly { value: SplitLayout; label: string; Icon: LucideIcon }[] = [
   { value: 'single', label: 'Einzelansicht', Icon: Square },
-  { value: 'columns', label: 'Nebeneinander teilen (⌘D)', Icon: Columns2 },
-  { value: 'rows', label: 'Übereinander teilen (⌘⇧D)', Icon: Rows2 },
+  { value: 'columns', label: `Nebeneinander teilen (${shortcutName('⌘D', 'shell')})`, Icon: Columns2 },
+  { value: 'rows', label: `Übereinander teilen (${shortcutName('⌘⇧D', 'shell')})`, Icon: Rows2 },
   { value: 'columns3', label: 'Drei Spalten', Icon: Columns3 },
-  { value: 'grid', label: 'Raster 2×2 (⌘⌥G)', Icon: Grid2x2 },
+  { value: 'grid', label: `Raster 2×2 (${shortcutName('⌘⌥G', 'shell')})`, Icon: Grid2x2 },
 ];
 
 const NEUTRAL_BUTTON = 'p-1.5 text-xs text-zinc-400 hover:text-zinc-200 hover:bg-zinc-800 rounded-lg transition-colors flex items-center gap-1 border border-transparent hover:border-zinc-700/60 cursor-pointer';
@@ -217,8 +218,8 @@ export const TerminalToolbar: React.FC<TerminalToolbarProps> = ({
           <button
             type="button"
             onClick={onClearScreen}
-            aria-label="Terminal leeren (⌘K)"
-            title="Terminal leeren (⌘K)"
+            aria-label={`Terminal leeren (${shortcutName('⌘K', 'shell')})`}
+            title={`Terminal leeren (${shortcutName('⌘K', 'shell')})`}
             className={NEUTRAL_BUTTON}
           >
             <Trash2 className="w-3.5 h-3.5" />
@@ -232,7 +233,7 @@ export const TerminalToolbar: React.FC<TerminalToolbarProps> = ({
               onClick={() => onFontSizeChange((prev) => Math.max(10, prev - 1))}
               disabled={fontSize <= 10}
               className="px-1.5 py-0.5 hover:text-zinc-100 hover:bg-zinc-700/60 rounded disabled:opacity-30 transition-colors cursor-pointer"
-              title="Schrift verkleinern (⌘-)"
+              title={`Schrift verkleinern (${shortcutName('⌘-', 'shell')})`}
             >
               A-
             </button>
@@ -240,7 +241,7 @@ export const TerminalToolbar: React.FC<TerminalToolbarProps> = ({
               type="button"
               onClick={() => onFontSizeChange(13)}
               className="px-1.5 py-0.5 font-mono text-[11px] hover:text-zinc-100 hover:bg-zinc-700/60 rounded transition-colors cursor-pointer"
-              title="Schriftgröße zurücksetzen auf Standard (⌘0)"
+              title={`Schriftgröße zurücksetzen auf Standard (${shortcutName('⌘0', 'shell')})`}
             >
               {fontSize === 13 ? '100%' : `${Math.round((fontSize / 13) * 100)}%`}
             </button>
@@ -249,7 +250,7 @@ export const TerminalToolbar: React.FC<TerminalToolbarProps> = ({
               onClick={() => onFontSizeChange((prev) => Math.min(24, prev + 1))}
               disabled={fontSize >= 24}
               className="px-1.5 py-0.5 hover:text-zinc-100 hover:bg-zinc-700/60 rounded disabled:opacity-30 transition-colors cursor-pointer"
-              title="Schrift vergrößern (⌘+)"
+              title={`Schrift vergrößern (${shortcutName('⌘+', 'shell')})`}
             >
               A+
             </button>
@@ -260,12 +261,12 @@ export const TerminalToolbar: React.FC<TerminalToolbarProps> = ({
             type="button"
             onClick={onOpenSearch}
             aria-pressed={isSearchOpen}
-            aria-label="Im Terminal suchen (⌘F)"
-            title="Im Terminal suchen (⌘F)"
+            aria-label={`Im Terminal suchen (${shortcutName('⌘F', 'shell')})`}
+            title={`Im Terminal suchen (${shortcutName('⌘F', 'shell')})`}
             className={`p-1.5 ${TOGGLE_BUTTON} ${isSearchOpen ? TOGGLE_ON_ACCENT : TOGGLE_OFF}`}
           >
             <Search className="w-3.5 h-3.5" />
-            <span className={`${LABEL_IF_WIDE} text-zinc-400`}>⌘F</span>
+            <span className={`${LABEL_IF_WIDE} text-zinc-400`}>{shortcutName('⌘F', 'shell')}</span>
           </button>
 
           {/* Broadcast input to a chosen group of sessions */}
@@ -292,8 +293,8 @@ export const TerminalToolbar: React.FC<TerminalToolbarProps> = ({
             type="button"
             onClick={onToggleCommandEditor}
             aria-pressed={isCommandEditorOpen}
-            aria-label="Befehlseditor (⌘E)"
-            title="Befehlseditor: mehrzeilig schreiben, mit ⌘↵ senden (⌘E)"
+            aria-label={`Befehlseditor (${shortcutName('⌘E', 'shell')})`}
+            title={`Befehlseditor: mehrzeilig schreiben, mit ${shortcutName('⌘↵', 'shell')} senden (${shortcutName('⌘E', 'shell')})`}
             className={`p-1.5 ${TOGGLE_BUTTON} ${isCommandEditorOpen ? TOGGLE_ON_ACCENT : TOGGLE_OFF}`}
           >
             <SquareTerminal className="w-3.5 h-3.5" />
@@ -360,8 +361,8 @@ export const TerminalToolbar: React.FC<TerminalToolbarProps> = ({
             <button
               type="button"
               onClick={onOpenAppearance}
-              aria-label="Erscheinungsbild & Themes (⌘,)"
-              title="Erscheinungsbild & Themes (⌘,)"
+              aria-label={`Erscheinungsbild & Themes (${shortcutName('⌘,', 'shell')})`}
+              title={`Erscheinungsbild & Themes (${shortcutName('⌘,', 'shell')})`}
               // The header has the same button.
               className={`${NEUTRAL_BUTTON} [@container(max-width:46rem)]:hidden`}
             >

@@ -3,6 +3,7 @@ import { Eye, EyeOff, Search, X } from 'lucide-react';
 import type { FileViewState } from './useFileView';
 import type { PaneAccent } from './FileRow';
 import { IconButton } from './IconButton';
+import { shortcutName } from '../../utils/shortcuts';
 
 const numberFormat = new Intl.NumberFormat('de-DE');
 
@@ -33,7 +34,7 @@ export const FileFilterBar: React.FC<FileFilterBarProps> = ({ inputRef, label, a
           autoCorrect="off"
           placeholder="Filtern"
           aria-label={label}
-          title={`${label} (⌘F)`}
+          title={`${label} (${shortcutName('⌘F')})`}
           onChange={(event) => setFilter(event.target.value)}
           onFocus={(event) => event.currentTarget.select()}
           onKeyDown={(event) => {

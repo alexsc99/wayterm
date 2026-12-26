@@ -1,7 +1,7 @@
 import type { SSHHost, TransferProgressEvent } from '../types';
 import type { OverwriteChoice } from '../components/OverwriteConfirmModal';
 import { isLoginCancelled } from './credentials';
-import { childPath } from './fileList';
+import { LOCAL_PATHS, POSIX_PATHS } from './localPath';
 import { TRANSFER_CANCELLED } from './transferNotice';
 
 /** `prepare` downloads into a temporary folder, for a drag into the Finder. */
@@ -160,7 +160,7 @@ export class TransferQueue {
     });
     for (const names of splitByName(added)) {
       const batch = this.createBatch(target);
-      this.append(batch, names.map(({ path, name }) => ({ name, sourcePaths: [path], targetPath: childPath(target.folder, name) })));
+      this.append(batch, names.map(({ path, name }) => ({ name, sourcePaths: [path], targetPath: (target.kind === 'download' ? LOCAL_PATHS : POSIX_PATHS).child(target.folder, name) })));
       void this.open(batch);
     }
     return added.length;

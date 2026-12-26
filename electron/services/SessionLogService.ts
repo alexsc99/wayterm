@@ -25,7 +25,7 @@ class SessionLogService {
     this.stop(sessionId);
     if (!this.config.enabled) return;
     try {
-      const directory = this.config.directory.replace(/^~(?=$|\/)/, os.homedir()) || DEFAULT_LOG_DIRECTORY;
+      const directory = this.config.directory.replace(/^~(?=$|[\\/])/, os.homedir()) || DEFAULT_LOG_DIRECTORY;
       fs.mkdirSync(directory, { recursive: true });
       const stamp = new Date().toISOString().replace(/[:.]/g, '-');
       const safeLabel = label.replace(/[^\w.@-]+/g, '_').slice(0, 80) || 'session';

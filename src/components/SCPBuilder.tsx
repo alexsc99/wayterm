@@ -18,6 +18,7 @@ import {
   RefreshCw,
   Lock,
 } from 'lucide-react';
+import { IS_WINDOWS, SYSTEM_WORDS } from '../utils/platform';
 
 interface SCPBuilderProps {
   hosts: SSHHost[];
@@ -66,6 +67,13 @@ function formatShellPath(rawPath: string): string {
   return `"${escapedFull}"`;
 }
 
+/** For the shell of this computer. PowerShell keeps backslashes as they are and knows no `~` in arguments. */
+function formatLocalPath(rawPath: string): string {
+  if (!IS_WINDOWS) return formatShellPath(rawPath);
+  const escaped = rawPath.trim().replace(/[`$]/g, '`$&').replace(/^~(?=[\\/]|$)/, '$HOME');
+  return `"${escaped}"`;
+}
+
 function formatBytes(bytes?: number): string {
   if (!bytes || bytes <= 0) return '0 B';
   if (bytes < 1024) return `${bytes} B`;
@@ -84,7 +92,7 @@ export const SCPBuilder: React.FC<SCPBuilderProps> = ({
     preselectedHost ? preselectedHost.id : hosts[0] ? hosts[0].id : ''
   );
   const [direction, setDirection] = useState<'upload' | 'download'>('upload');
-  const [localPath, setLocalPath] = useState<string>('~/backup.zip');
+  const [localPath, setLocalPath] = useState<string>(IS_WINDOWS ? '~\\backup.zip' : '~/backup.zip');
   const [remotePath, setRemotePath] = useState<string>('/var/www/backup.zip');
 
   // Flags
@@ -208,7 +216,7 @@ export const SCPBuilder: React.FC<SCPBuilderProps> = ({
 
     // Identity file flag (-i)
     if (includeKey && activeHost.authType === 'key' && activeHost.keyPath) {
-      parts.push(`-i ${formatShellPath(activeHost.keyPath)}`);
+      parts.push(`-i ${formatLocalPath(activeHost.keyPath)}`);
     }
 
     if (recursive) parts.push('-r');
@@ -224,7 +232,7 @@ export const SCPBuilder: React.FC<SCPBuilderProps> = ({
         ? `[${rawHost}]`
         : rawHost;
 
-    const formattedLocal = formatShellPath(cleanLocal);
+    const formattedLocal = formatLocalPath(cleanLocal);
     const formattedRemote = formatShellPath(cleanRemote);
     const remoteTarget = `${activeHost.username}@${formattedHost}:${formattedRemote}`;
 
@@ -475,7 +483,7 @@ export const SCPBuilder: React.FC<SCPBuilderProps> = ({
                     : 'border-zinc-800 bg-zinc-950 text-zinc-400 hover:text-zinc-200'
                 }`}
               >
-                <span>Upload (Mac &rarr; Server)</span>
+                <span>Upload ({IS_WINDOWS ? 'PC' : 'Mac'} &rarr; Server)</span>
               </button>
               <button
                 type="button"
@@ -486,7 +494,7 @@ export const SCPBuilder: React.FC<SCPBuilderProps> = ({
                     : 'border-zinc-800 bg-zinc-950 text-zinc-400 hover:text-zinc-200'
                 }`}
               >
-                <span>Download (Server &rarr; Mac)</span>
+                <span>Download (Server &rarr; {IS_WINDOWS ? 'PC' : 'Mac'})</span>
               </button>
             </div>
           </div>
@@ -496,7 +504,7 @@ export const SCPBuilder: React.FC<SCPBuilderProps> = ({
         <div className="grid grid-cols-2 gap-4 pt-2">
           <div>
             <label className="block text-xs font-medium text-zinc-400 mb-1">
-              Lokaler Pfad (auf deinem Mac)
+              Lokaler Pfad (auf {SYSTEM_WORDS.thisComputer})
             </label>
             <div className="flex gap-1.5">
               <input
@@ -506,14 +514,14 @@ export const SCPBuilder: React.FC<SCPBuilderProps> = ({
                   setLocalPath(e.target.value);
                   if (errorBanner) setErrorBanner(null);
                 }}
-                placeholder="/Users/.../datei.tar.gz"
+                placeholder={IS_WINDOWS ? 'C:\\Users\\…\\datei.zip' : '/Users/.../datei.tar.gz'}
                 className="flex-1 min-w-0 bg-zinc-950 border border-zinc-700 rounded-lg px-3 py-2 text-xs text-zinc-100 focus:outline-none focus:border-purple-500 font-mono"
               />
               <button
                 type="button"
                 onClick={handlePickLocalFile}
                 className="px-2.5 py-2 bg-zinc-800 hover:bg-zinc-700 border border-zinc-700 rounded-lg text-xs text-zinc-300 font-medium flex items-center gap-1 transition-colors shrink-0"
-                title="Lokale Datei im Finder auswählen"
+                title={`Lokale Datei im ${SYSTEM_WORDS.fileManager} auswählen`}
               >
                 <File className="w-3.5 h-3.5 text-purple-400" />
                 <span>Datei wählen</span>
@@ -522,7 +530,7 @@ export const SCPBuilder: React.FC<SCPBuilderProps> = ({
                 type="button"
                 onClick={handlePickLocalDirectory}
                 className="px-2.5 py-2 bg-zinc-800 hover:bg-zinc-700 border border-zinc-700 rounded-lg text-xs text-zinc-300 font-medium flex items-center gap-1 transition-colors shrink-0"
-                title="Lokalen Ordner im Finder auswählen"
+                title={`Lokalen Ordner im ${SYSTEM_WORDS.fileManager} auswählen`}
               >
                 <FolderOpen className="w-3.5 h-3.5 text-amber-400" />
                 <span>Ordner wählen</span>
@@ -626,7 +634,7 @@ export const SCPBuilder: React.FC<SCPBuilderProps> = ({
               Generierter OpenSSH-Befehl (Live-Vorschau)
             </span>
             <span className="text-[11px] text-zinc-500">
-              Sofort ausführbar im Mac-Terminal oder direkt hier
+              Sofort ausführbar {IS_WINDOWS ? 'in der PowerShell' : 'im Mac-Terminal'} oder direkt hier
             </span>
           </label>
 

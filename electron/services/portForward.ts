@@ -2,6 +2,7 @@ import net from 'net';
 import { Duplex } from 'stream';
 import { Client, ClientChannel, TcpConnectionDetails, AcceptConnection, RejectConnection } from 'ssh2';
 import { PortForward } from '../../src/types';
+import { SYSTEM_WORDS } from '../../src/utils/platform';
 
 type OpenStream = (host: string, port: number, callback: (error: Error | undefined, stream?: Duplex) => void) => void;
 
@@ -129,7 +130,7 @@ function describeListenError(error: NodeJS.ErrnoException, address: string, port
   switch (error.code) {
     case 'EADDRINUSE': return `Port ${address}:${port} ist bereits belegt.`;
     case 'EACCES': return `Keine Berechtigung für Port ${address}:${port}.`;
-    case 'EADDRNOTAVAIL': return `Adresse ${address} ist auf diesem Mac nicht verfügbar.`;
+    case 'EADDRNOTAVAIL': return `Adresse ${address} ist auf ${SYSTEM_WORDS.thisComputer} nicht verfügbar.`;
     default: return `Port ${address}:${port} konnte nicht geöffnet werden: ${error.message}`;
   }
 }

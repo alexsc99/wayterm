@@ -4,6 +4,7 @@ import os from 'os';
 import path from 'path';
 import { SSHHost } from '../../src/types';
 import { KEY_FILE_MISSING, PASSPHRASE_NEEDED } from '../../src/utils/credentials';
+import { agentSocket } from './agentSocket';
 import { AgentConnections, listAgentKeys, SingleKeyAgent } from './sshAgent';
 
 const LOCKED_KEY_ERROR = /no passphrase|bad passphrase|bad decrypt/i;
@@ -70,7 +71,7 @@ function readPrivateKey(keyPath: string, passphrase: string | undefined): Parsed
  * Has to be closed at the end of the login.
  */
 export class LoginKeys {
-  private readonly agentSocket = process.env.SSH_AUTH_SOCK;
+  private readonly agentSocket = agentSocket();
   private readonly agents: AgentConnections[] = [];
   private ownKey?: Promise<ParsedKey | undefined>;
   private agentKeys?: Promise<ParsedKey[]>;

@@ -17,12 +17,13 @@ function sampleCpu(): CpuSample {
   return { total: sum(cores.flatMap((times) => Object.values(times))), idle: sum(cores.map(({ idle }) => idle)) };
 }
 
-/** Used memory in bytes. Null if macOS does not tell. */
+/** Used memory in bytes. Null if macOS does not tell, and on other systems, where the free memory says it all. */
 const readUsedMemory = (vmStat: string): Promise<number | null> => new Promise((resolve) => {
+  if (process.platform !== 'darwin') return resolve(null);
   execFile(vmStat, { timeout: VM_STAT_TIMEOUT_MS, env: { LC_ALL: 'C' } }, (error, stdout) => resolve(error ? null : readVmStat(stdout)));
 });
 
-/** Load of this Mac. */
+/** Load of this computer. */
 export class LocalLoad {
   private former?: CpuSample & { takenAt: number };
   private reading?: Promise<SystemLoad>;

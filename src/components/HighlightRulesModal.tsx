@@ -124,7 +124,7 @@ export const HighlightRulesModal: React.FC<HighlightRulesModalProps> = ({ rules,
               <h3 className="text-sm font-semibold text-zinc-100">Hervorhebungsregeln &amp; Trigger</h3>
               <p className="text-xs text-zinc-400">
                 Regeln färben passende Terminalausgabe ein, solange „Hervorhebung“ aktiv ist. Frühere Regeln haben
-                Vorrang. „Benachrichtigen“ zeigt eine macOS-Mitteilung, sobald der Text erscheint.
+                Vorrang. „Benachrichtigen“ zeigt eine Mitteilung, sobald der Text erscheint.
               </p>
             </div>
           </div>
@@ -249,7 +249,7 @@ export const HighlightRulesModal: React.FC<HighlightRulesModalProps> = ({ rules,
                   <ToggleChip
                     active={rule.notify}
                     label="Benachrichtigen"
-                    title="macOS-Mitteilung anzeigen, wenn der Text erscheint"
+                    title="Mitteilung anzeigen, wenn der Text erscheint"
                     onToggle={() => updateRule(rule.id, { notify: !rule.notify })}
                   />
                 </div>

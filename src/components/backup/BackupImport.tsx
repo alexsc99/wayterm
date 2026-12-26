@@ -10,6 +10,7 @@ import { hostName } from '../../utils/hostGroups';
 import { unambiguousText } from '../../utils/unambiguousText';
 import { ProductionBadge } from '../hosts/ProductionBadge';
 import { PasswordField } from './PasswordField';
+import { SYSTEM_WORDS } from '../../utils/platform';
 
 export interface ImportChoice extends Pick<BackupApplyOptions, 'onConflict'> {
   password: string;
@@ -27,7 +28,7 @@ interface BackupImportProps {
 }
 
 const ACTION_NAMES: Readonly<Record<HostAction['kind'], string>> = {
-  proxy: 'Läuft beim Verbinden auf diesem Mac:',
+  proxy: `Läuft beim Verbinden auf ${SYSTEM_WORDS.thisComputer}:`,
   startup: 'Wird in jeder neuen Sitzung auf dem Server eingegeben:',
   forward: 'Port-Weiterleitung, startet mit dem ersten Terminal:',
   agent: 'Der Server darf deinen ssh-agent benutzen.',

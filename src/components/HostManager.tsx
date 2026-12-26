@@ -23,6 +23,7 @@ import {
   ChevronRight,
   Settings2,
 } from 'lucide-react';
+import { IS_WINDOWS, SYSTEM_WORDS } from '../utils/platform';
 
 // Port-forward rows are edited as strings and parsed on save.
 interface ForwardDraft {
@@ -48,9 +49,9 @@ const FORWARD_TYPE_LABELS: Record<PortForwardType, string> = {
 };
 
 const FORWARD_TYPE_HELP: Record<PortForwardType, string> = {
-  local: '-L: Port auf diesem Mac → Ziel vom Server aus gesehen (z.B. localhost:8080 hier → db:5432 vom Server aus).',
-  remote: '-R: Port auf dem Server → Ziel von diesem Mac aus gesehen (z.B. Server :9000 → localhost:3000 hier).',
-  dynamic: '-D: SOCKS5-Proxy auf diesem Mac; Verbindungen laufen über den Server (z.B. Browser-Proxy 127.0.0.1:1080).',
+  local: `-L: Port auf ${SYSTEM_WORDS.thisComputer} → Ziel vom Server aus gesehen (z.B. localhost:8080 hier → db:5432 vom Server aus).`,
+  remote: `-R: Port auf dem Server → Ziel von ${SYSTEM_WORDS.thisComputer} aus gesehen (z.B. Server :9000 → localhost:3000 hier).`,
+  dynamic: `-D: SOCKS5-Proxy auf ${SYSTEM_WORDS.thisComputer}; Verbindungen laufen über den Server (z.B. Browser-Proxy 127.0.0.1:1080).`,
 };
 
 const parsePortValue = (value: string): number | null => {
@@ -782,7 +783,7 @@ export const HostManager: React.FC<HostManagerProps> = ({
                         className="w-full bg-zinc-900 border border-zinc-700 rounded-lg px-3 py-2 text-xs text-zinc-100 font-mono focus:outline-none focus:border-blue-500"
                       />
                       <p className="text-[11px] text-zinc-500 mt-1">
-                        Wayterm tippt diese Zeile in jedes neue Terminal dieses Hosts, auch nach einer Neuverbindung. Mit ⌃C, bevor
+                        Wayterm tippt diese Zeile in jedes neue Terminal dieses Hosts, auch nach einer Neuverbindung. Mit {IS_WINDOWS ? 'Strg+C' : '⌃C'}, bevor
                         sie dasteht, lässt du sie einmal aus. Sie wird unverschlüsselt gespeichert, also keine Passwörter eintragen.
                       </p>
                     </div>
@@ -974,7 +975,7 @@ export const HostManager: React.FC<HostManagerProps> = ({
                                   <div className="grid grid-cols-[minmax(0,2.3fr)_minmax(0,0.7fr)_auto] gap-2 items-end">
                                     <div>
                                       <label htmlFor={`fwd-thost-${d.id}`} className="block text-[10px] text-zinc-500 mb-0.5">
-                                        Ziel-Host {d.type === 'local' ? '(vom Server aus)' : '(von diesem Mac aus)'}
+                                        Ziel-Host {d.type === 'local' ? '(vom Server aus)' : `(von ${SYSTEM_WORDS.thisComputer} aus)`}
                                       </label>
                                       <input
                                         id={`fwd-thost-${d.id}`}

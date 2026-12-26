@@ -5,8 +5,9 @@ import { BrowserWindow } from 'electron';
 import { ActiveTransferControl, ProgressReceiver, TransferStats } from './types';
 import { ChannelReader } from './ChannelReader';
 import { emitProgress } from './TransferRegistry';
-import { collectLocalTree } from './localTree';
+import { collectLocalTree, uploadMode } from './localTree';
 import { escapeShellPath, execCommand } from './remoteExec';
+import { localFileName } from '../../../src/utils/localPath';
 import { assertPlainFileName } from './remoteNames';
 import { TRANSFER_CANCELLED } from '../../../src/utils/transferNotice';
 
@@ -146,7 +147,7 @@ export async function scpUpload(
         await readAck();
       }
 
-      const modeStr = (fileStat.mode & 0o777 || 0o644).toString(8).padStart(4, '0');
+      const modeStr = (uploadMode(fileStat) || 0o644).toString(8).padStart(4, '0');
       const safeName = targetName.replace(/[\r\n/]/g, '_');
       await writeBuffer(`C${modeStr} ${fileStat.size} ${safeName}\n`);
       await readAck();
@@ -230,7 +231,7 @@ export async function scpUpload(
             await writeBuffer(`T${mtime} 0 ${atime} 0\n`);
             await readAck();
           }
-          const modeStr = (itemStat.mode & 0o777 || 0o755).toString(8).padStart(4, '0');
+          const modeStr = (uploadMode(itemStat) || 0o755).toString(8).padStart(4, '0');
           const safeDirName = entry.name.replace(/[\r\n/]/g, '_');
           await writeBuffer(`D${modeStr} 0 ${safeDirName}\n`);
           await readAck();
@@ -399,7 +400,7 @@ export async function scpDownload(
         let targetDir = resolvedLocalPath;
         if (dirStack.length > 0) {
           assertPlainFileName(match[3]);
-          targetDir = path.join(dirStack[dirStack.length - 1].dirPath, match[3]);
+          targetDir = path.join(dirStack[dirStack.length - 1].dirPath, localFileName(match[3]));
         }
 
         await fs.promises.mkdir(targetDir, { recursive: true });
@@ -443,13 +444,13 @@ export async function scpDownload(
 
         let targetFilePath: string;
         if (dirStack.length > 0) {
-          targetFilePath = path.join(dirStack[dirStack.length - 1].dirPath, fileName);
+          targetFilePath = path.join(dirStack[dirStack.length - 1].dirPath, localFileName(fileName));
         } else {
           targetFilePath = resolvedLocalPath;
           try {
             const localStat = await fs.promises.stat(resolvedLocalPath);
             if (localStat.isDirectory()) {
-              targetFilePath = path.join(resolvedLocalPath, fileName);
+              targetFilePath = path.join(resolvedLocalPath, localFileName(fileName));
             }
           } catch {
             // targetFilePath is file path

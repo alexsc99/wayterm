@@ -23,6 +23,8 @@ import { groupHosts, HOST_COLOR_CLASSES, hostName } from '../utils/hostGroups';
 import { currentHost } from '../utils/hostMarks';
 import { summarizeWorkspace, type SavedWorkspace } from '../utils/savedWorkspaces';
 import { ProductionBadge } from './hosts/ProductionBadge';
+import { IS_WINDOWS } from '../utils/platform';
+import { shortcutName } from '../utils/shortcuts';
 
 export interface CommandPaletteProps {
   isOpen: boolean;
@@ -207,7 +209,7 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
         id: 'quick-local',
         category: 'Aktionen',
         title: 'Lokales Terminal starten (zsh)',
-        subtitle: 'Lokale macOS Shell öffnen',
+        subtitle: IS_WINDOWS ? 'PowerShell auf diesem PC öffnen' : 'Lokale macOS Shell öffnen',
         icon: Terminal,
         badge: 'Lokal',
         action: () => {
@@ -263,7 +265,7 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
         title: 'Erscheinungsbild & Themes öffnen …',
         subtitle: 'App-Theme, Akzentfarbe und Terminal-Farben',
         icon: Palette,
-        badge: '⌘,',
+        badge: shortcutName('⌘,'),
         action: () => {
           onOpenAppearance();
           onClose();

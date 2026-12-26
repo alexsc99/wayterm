@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { LocalFileItem } from '../../types';
-import { parentPosixPath } from '../../utils/posixPath';
+import { SYSTEM_WORDS } from '../../utils/platform';
+import { LOCAL_PATHS } from '../../utils/localPath';
 
 export interface LocalFolder {
   path: string;
@@ -40,7 +41,7 @@ export function useLocalFolder(onError: (text: string) => void): LocalFolder {
     } catch (error: unknown) {
       if (request !== lastRequestRef.current) return;
       wantedPathRef.current = shownPathRef.current;
-      onError(`Der Ordner auf diesem Mac konnte nicht gelesen werden: ${error instanceof Error ? error.message : String(error)}`);
+      onError(`Der Ordner auf ${SYSTEM_WORDS.thisComputer} konnte nicht gelesen werden: ${error instanceof Error ? error.message : String(error)}`);
     } finally {
       if (request === lastRequestRef.current) setIsLoading(false);
     }
@@ -63,7 +64,7 @@ export function useLocalFolder(onError: (text: string) => void): LocalFolder {
     isLoading,
     home,
     load: (wanted) => void load(wanted),
-    goUp: () => void load(parentPosixPath(path)),
+    goUp: () => void load(LOCAL_PATHS.parent(path)),
     refresh,
   };
 }

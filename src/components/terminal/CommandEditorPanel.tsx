@@ -6,6 +6,7 @@ import {
   loadCommandHistory,
 } from '../../utils/commandHistory';
 import { ProductionBadge } from '../hosts/ProductionBadge';
+import { shortcutName } from '../../utils/shortcuts';
 
 interface CommandEditorPanelProps {
   targetLabel: string;
@@ -159,11 +160,11 @@ export const CommandEditorPanel: React.FC<CommandEditorPanelProps> = ({
             onClick={send}
             disabled={!canSend}
             className="flex items-center gap-1 px-2 py-1 rounded-lg bg-blue-600 hover:bg-blue-500 text-white font-medium disabled:opacity-40 disabled:hover:bg-blue-600"
-            title="Senden (⌘↵)"
+            title={`Senden (${shortcutName('⌘↵', 'shell')})`}
           >
             <SendHorizontal className="w-3 h-3" />
             <span>Senden</span>
-            <kbd className="text-[10px] text-blue-200/80 font-sans">⌘↵</kbd>
+            <kbd className="text-[10px] text-blue-200/80 font-sans">{shortcutName('⌘↵')}</kbd>
           </button>
           <button
             type="button"
@@ -194,7 +195,7 @@ export const CommandEditorPanel: React.FC<CommandEditorPanelProps> = ({
           setHistoryIndex(null);
         }}
         onKeyDown={handleTextareaKeyDown}
-        placeholder="Befehl eingeben … (⌘↵ senden, ↑/↓ Verlauf, Esc schließen)"
+        placeholder={`Befehl eingeben … (${shortcutName('⌘↵', 'shell')} senden, ↑/↓ Verlauf, Esc schließen)`}
         spellCheck={false}
         autoCapitalize="off"
         autoCorrect="off"

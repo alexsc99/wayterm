@@ -29,6 +29,21 @@ function runKeygen(args: string[], passphrase: string): Promise<void> {
   });
 }
 
+/**
+ * On Windows `ssh-keygen` reads the passphrase from the console only, and it may not be installed. So the key comes
+ * from ssh2, in the same format.
+ */
+async function writeKeyPair(type: 'ed25519' | 'rsa', comment: string, passphrase: string, keyPath: string): Promise<void> {
+  const protection = passphrase ? { passphrase, cipher: 'aes256-cbc', rounds: 24 } : {};
+  const pair = await new Promise<{ private: string; public: string }>((resolve, reject) => {
+    const done = (error: Error | null, keys: { private: string; public: string }) => (error ? reject(error) : resolve(keys));
+    if (type === 'rsa') utils.generateKeyPair('rsa', { bits: 4096, comment, ...protection }, done);
+    else utils.generateKeyPair('ed25519', { comment, ...protection }, done);
+  });
+  fs.writeFileSync(keyPath, `${pair.private.trimEnd()}\n`, { mode: 0o600 });
+  fs.writeFileSync(`${keyPath}.pub`, `${pair.public.trimEnd()}\n`);
+}
+
 /** Whether the key file opens with this passphrase and, unless it is empty, not without it. */
 function isProtectedBy(keyPath: string, passphrase: string): boolean {
   const content = fs.readFileSync(keyPath);
@@ -253,9 +268,10 @@ export class KeyService {
     const draftDir = fs.mkdtempSync(path.join(os.tmpdir(), 'wayterm-'));
     try {
       const draftPath = path.join(draftDir, 'key');
-      await runKeygen([...args, '-f', draftPath], passphrase);
+      if (process.platform === 'win32') await writeKeyPair(options.type, comment, passphrase, draftPath);
+      else await runKeygen([...args, '-f', draftPath], passphrase);
       if (!isProtectedBy(draftPath, passphrase)) {
-        throw new Error('ssh-keygen hat die Passphrase nicht richtig übernommen, vielleicht ist sie zu lang. Es wurde kein Schlüssel angelegt.');
+        throw new Error('Der Schlüssel hat die Passphrase nicht richtig übernommen, vielleicht ist sie zu lang. Es wurde kein Schlüssel angelegt.');
       }
       let isPlaced = false;
       try {

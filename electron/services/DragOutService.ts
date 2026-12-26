@@ -2,6 +2,7 @@ import { app, BrowserWindow, nativeImage, type NativeImage, type WebContents } f
 import fs from 'fs';
 import path from 'path';
 import type { SSHHost } from '../../src/types';
+import { localFileName } from '../../src/utils/localPath';
 import { isPlainFileName } from './sftp/remoteNames';
 import type { ProgressReceiver } from './sftp/types';
 import type { SFTPService } from './SFTPService';
@@ -82,7 +83,7 @@ export class DragOutService {
       const files: string[] = [];
       const skipped: string[] = [];
       for (const [index, remotePath] of remotePaths.entries()) {
-        const localPath = freePath(folder, names[index]);
+        const localPath = freePath(folder, localFileName(names[index]));
         skipped.push(...await this.files.downloadFile(host, remotePath, localPath, transferId, partOf(window, index, remotePaths.length)));
         if (!fs.existsSync(localPath)) throw new Error(`Der Server hat „${names[index]}“ nicht gesendet.`);
         files.push(localPath);

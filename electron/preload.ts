@@ -32,6 +32,9 @@ const subscribe = <T>(channel: string, callback: (data: T) => void): (() => void
 };
 
 contextBridge.exposeInMainWorld('electronAPI', {
+  platform: process.platform,
+  /** E.g. `10.0.26100` for Windows 11. */
+  systemVersion: process.getSystemVersion(),
   // Hosts
   getHosts: () => invoke('hosts:get'),
   migrateHosts: (hosts: SSHHost[]) => invoke('hosts:migrate', hosts),
@@ -183,7 +186,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
   // System
   getSystemInfo: () => invoke('system:info'),
   getLocalLoad: () => invoke('system:load'),
-  setWindowAppearance: (appearance: { mode: 'dark' | 'light'; backgroundColor: string }) =>
+  setWindowAppearance: (appearance: { mode: 'dark' | 'light'; backgroundColor: string; headerColor: string; symbolColor: string }) =>
     ipcRenderer.send('window:setAppearance', appearance),
   focusWindow: () => ipcRenderer.send('window:focus'),
   // Synchronous: called from beforeunload, which cannot wait for a promise.

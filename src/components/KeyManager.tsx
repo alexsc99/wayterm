@@ -19,6 +19,7 @@ import {
   CheckCircle2,
   Upload,
 } from 'lucide-react';
+import { IS_WINDOWS, SYSTEM_WORDS } from '../utils/platform';
 interface KeyManagerProps {
   keys: SSHKeyFile[];
   onRefresh: () => void;
@@ -126,7 +127,7 @@ export const KeyManager: React.FC<KeyManagerProps> = ({
             <code className="text-zinc-300 bg-zinc-900 px-1.5 py-0.5 rounded border border-zinc-800">
               ~/.ssh
             </code>{' '}
-            verwaltet und sind sofort im gesamten Mac-System verfügbar.
+            verwaltet und sind sofort auf dem ganzen {IS_WINDOWS ? 'PC' : 'Mac'} verfügbar.
           </p>
         </div>
 
@@ -134,10 +135,10 @@ export const KeyManager: React.FC<KeyManagerProps> = ({
           <button
             onClick={() => onOpenFinder()}
             className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-zinc-700 bg-zinc-900 hover:bg-zinc-800 text-zinc-300 text-xs font-medium transition-colors"
-            title="~/.ssh im Finder öffnen"
+            title={`~/.ssh im ${SYSTEM_WORDS.fileManager} öffnen`}
           >
             <FolderOpen className="w-3.5 h-3.5" />
-            <span>In Finder öffnen</span>
+            <span>Im {SYSTEM_WORDS.fileManager} öffnen</span>
           </button>
           <button
             onClick={openModal}
@@ -259,7 +260,7 @@ export const KeyManager: React.FC<KeyManagerProps> = ({
                 <button
                   onClick={() => onOpenFinder(k.path)}
                   className="p-1.5 hover:bg-zinc-800 rounded-lg text-zinc-400 hover:text-zinc-200 transition-colors"
-                  title="In Finder zeigen"
+                  title={`Im ${SYSTEM_WORDS.fileManager} zeigen`}
                 >
                   <ExternalLink className="w-4 h-4" />
                 </button>

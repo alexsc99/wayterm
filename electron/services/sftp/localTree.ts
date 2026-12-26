@@ -28,6 +28,12 @@ export function expandLocalPath(inputPath: string): string {
   return path.resolve(inputPath);
 }
 
+/** Permissions for the server. Windows has none of that kind, Node makes up `666` there, which nobody would want on a server. */
+export function uploadMode(stat: fs.Stats, isWindows = process.platform === 'win32'): number {
+  if (isWindows) return stat.isDirectory() ? 0o755 : 0o644;
+  return stat.mode & 0o777;
+}
+
 /** Depth-first listing of a local directory (skips .DS_Store) with byte/file totals. */
 export async function collectLocalTree(rootPath: string, control: ActiveTransferControl): Promise<{
   entries: LocalFileEntry[];
@@ -52,7 +58,7 @@ export async function collectLocalTree(rootPath: string, control: ActiveTransfer
         localPath: fullPath,
         relativePath: childRel,
         size: isDir ? 0 : stat.size,
-        mode: stat.mode & 0o777,
+        mode: uploadMode(stat),
         mtimeSec: Math.floor(stat.mtimeMs / 1000),
         atimeSec: Math.floor(stat.atimeMs / 1000),
         isDirectory: isDir,

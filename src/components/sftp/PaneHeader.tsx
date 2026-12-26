@@ -3,12 +3,16 @@ import { ArrowUp, RefreshCw, type LucideIcon } from 'lucide-react';
 import { SFTPPathBar } from '../SFTPPathBar';
 import type { PaneAccent } from './FileRow';
 import { IconButton } from './IconButton';
+import { shortcutName } from '../../utils/shortcuts';
+import { type PathStyle } from '../../utils/localPath';
 
 interface PaneHeaderProps {
   icon: LucideIcon;
   title: string;
   accent: PaneAccent;
   path: string;
+  /** How paths are written on this side; as on Linux if left out. */
+  paths?: PathStyle;
   disabled?: boolean;
   isLoading: boolean;
   onNavigate: (path: string) => void;
@@ -29,6 +33,7 @@ export const PaneHeader: React.FC<PaneHeaderProps> = ({
   title,
   accent,
   path,
+  paths,
   disabled = false,
   isLoading,
   onNavigate,
@@ -43,10 +48,10 @@ export const PaneHeader: React.FC<PaneHeaderProps> = ({
     <Icon aria-hidden className={`w-4 h-4 shrink-0 ${accent === 'blue' ? 'text-blue-400' : 'text-emerald-400'}`} />
     <span className="text-xs font-semibold text-zinc-300 shrink-0">{title}</span>
     {badge}
-    <SFTPPathBar path={path} accent={accent} disabled={disabled} onNavigate={onNavigate} onSubmitPath={onSubmitPath} onLeave={onLeavePath} />
+    <SFTPPathBar path={path} paths={paths} accent={accent} disabled={disabled} onNavigate={onNavigate} onSubmitPath={onSubmitPath} onLeave={onLeavePath} />
     <div className="flex items-center gap-1 shrink-0">
       {actions}
-      <IconButton icon={ArrowUp} label="Übergeordneter Ordner" shortcut="⌘↑" disabled={disabled} onClick={onGoUp} />
+      <IconButton icon={ArrowUp} label="Übergeordneter Ordner" shortcut={shortcutName('⌘↑')} disabled={disabled} onClick={onGoUp} />
       <IconButton icon={RefreshCw} label="Aktualisieren" disabled={disabled} isSpinning={isLoading} onClick={onReload} />
     </div>
   </div>

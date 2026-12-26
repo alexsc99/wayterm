@@ -1,6 +1,8 @@
 import React, { useState, useEffect } from 'react';
 import { version as appVersion } from '../../package.json';
 import { Server, Terminal, FolderGit2, Send, ListChecks, Key, Plus, Cable, PanelLeftClose, Palette } from 'lucide-react';
+import { IS_WINDOWS, SYSTEM_WORDS } from '../utils/platform';
+import { shortcutName } from '../utils/shortcuts';
 export type ActiveTab = 'hosts' | 'terminal' | 'sftp' | 'scp' | 'commands' | 'keys';
 
 interface NavigationProps {
@@ -24,7 +26,7 @@ export const Navigation: React.FC<NavigationProps> = ({
   onCollapse,
   onOpenAppearance,
 }) => {
-  const [systemBadge, setSystemBadge] = useState('macOS arm64');
+  const [systemBadge, setSystemBadge] = useState(SYSTEM_WORDS.system);
 
   useEffect(() => {
     let mounted = true;
@@ -38,7 +40,7 @@ export const Navigation: React.FC<NavigationProps> = ({
             win32: 'Windows',
             linux: 'Linux',
           };
-          const osName = platformMap[info.platform] || info.platform || 'macOS';
+          const osName = platformMap[info.platform] || info.platform || SYSTEM_WORDS.system;
           const archName = info.arch || '';
           setSystemBadge(`${osName} ${archName}`.trim());
         })
@@ -94,9 +96,9 @@ export const Navigation: React.FC<NavigationProps> = ({
         isCollapsed ? 'w-20' : 'w-64'
       }`}
     >
-      {/* Brand next to the window buttons of macOS. Collapsed there is only room for those; the header has the same toggle. */}
+      {/* Brand next to the window buttons of macOS. Collapsed there is only room for those; the header has the same toggle. Windows has its buttons there. */}
       <div>
-        <div className={`h-14 titlebar-drag-region flex items-center justify-between border-b border-zinc-800/50 ${isCollapsed ? '' : 'pl-20 pr-3'}`}>
+        <div className={`h-14 titlebar-drag-region flex items-center justify-between border-b border-zinc-800/50 ${isCollapsed ? '' : IS_WINDOWS ? 'pl-4 pr-3' : 'pl-20 pr-3'}`}>
           {!isCollapsed && (
             <div className="flex items-center gap-2.5 no-drag">
               <div className="w-6 h-6 shrink-0 rounded-lg bg-blue-600 flex items-center justify-center font-bold text-xs text-white shadow-sm">
@@ -107,7 +109,7 @@ export const Navigation: React.FC<NavigationProps> = ({
                   <span>Wayterm</span>
                 </div>
                 <div className="text-[10px] text-zinc-500 font-medium -mt-0.5">
-                  SSH, SFTP und Seriell für macOS
+                  SSH, SFTP und Seriell für {SYSTEM_WORDS.system}
                 </div>
               </div>
             </div>
@@ -120,7 +122,7 @@ export const Navigation: React.FC<NavigationProps> = ({
               aria-expanded
               aria-controls="main-navigation"
               className="p-1 rounded-lg text-zinc-400 hover:text-zinc-200 hover:bg-zinc-800 transition-colors no-drag cursor-pointer"
-              title="Seitenleiste einklappen (⌘B)"
+              title={`Seitenleiste einklappen (${shortcutName('⌘B')})`}
             >
               <PanelLeftClose className="w-4 h-4" />
             </button>
@@ -262,13 +264,13 @@ export const Navigation: React.FC<NavigationProps> = ({
                 onMouseDown={(event) => event.preventDefault()}
                 onClick={onOpenAppearance}
                 className="w-full flex items-center justify-between gap-2 px-3 py-2 rounded-xl text-xs text-zinc-400 hover:text-zinc-100 hover:bg-zinc-800/60 transition-colors cursor-pointer"
-                title="Erscheinungsbild & Themes (⌘,)"
+                title={`Erscheinungsbild & Themes (${shortcutName('⌘,')})`}
               >
                 <span className="flex items-center gap-2 min-w-0">
                   <Palette className="w-3.5 h-3.5 shrink-0" />
                   <span className="truncate">Erscheinungsbild</span>
                 </span>
-                <span className="text-[10px] font-mono text-zinc-500 shrink-0">⌘,</span>
+                <span className="text-[10px] font-mono text-zinc-500 shrink-0">{shortcutName('⌘,')}</span>
               </button>
             )}
 

@@ -2,6 +2,8 @@ import React, { useEffect, useState } from 'react';
 import { FolderOpen, RotateCcw, Sparkles, X } from 'lucide-react';
 import { TerminalCursorStyle, TerminalRightClickMode, TerminalSettings } from '../types';
 import { DEFAULT_TERMINAL_SETTINGS, FONT_FAMILY_OPTIONS } from '../utils/terminalSettings';
+import { IS_WINDOWS } from '../utils/platform';
+import { shortcutName } from '../utils/shortcuts';
 
 interface TerminalSettingsPopoverProps {
   settings: TerminalSettings;
@@ -208,7 +210,7 @@ export const TerminalSettingsPopover: React.FC<TerminalSettingsPopoverProps> = (
         </label>
         <p className="text-[11px] text-zinc-500">Bei Produktivservern wird immer gefragt.</p>
         <label className="flex items-center justify-between cursor-pointer">
-          <span className="text-zinc-300">URLs per ⌘+Klick öffnen</span>
+          <span className="text-zinc-300">URLs per {IS_WINDOWS ? 'Strg' : '⌘'}+Klick öffnen</span>
           <input
             type="checkbox"
             checked={settings.openLinksWithCmdClick}
@@ -231,7 +233,7 @@ export const TerminalSettingsPopover: React.FC<TerminalSettingsPopoverProps> = (
           />
         </label>
         <p className="text-[11px] leading-snug text-zinc-500">
-          Befehlsmarken (⌘↑/⌘↓ springen, ⌘⇧A Ausgabe kopieren, Exit-Status am Rand) und das aktuelle Verzeichnis für
+          Befehlsmarken ({shortcutName('⌘↑', 'shell')} und {shortcutName('⌘↓', 'shell')} springen, {shortcutName('⌘⇧A', 'shell')} Ausgabe kopieren, Exit-Status am Rand) und das aktuelle Verzeichnis für
           SFTP und „Duplizieren“. Gilt für neue Sitzungen; für SSH-Hosts in den Host-Einstellungen aktivieren.
         </p>
         <label className="flex items-center justify-between gap-2 cursor-pointer">

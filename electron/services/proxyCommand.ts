@@ -1,4 +1,4 @@
-import { spawn } from 'child_process';
+import { spawn, type ChildProcessWithoutNullStreams } from 'child_process';
 import os from 'os';
 import { Duplex } from 'stream';
 import { SSHHost } from '../../src/types';
@@ -12,6 +12,8 @@ const COMMAND_NOT_FOUND = 127;
 
 /** What OpenSSH refuses in host and user names, because the shell would interpret it. */
 export const UNSAFE_VALUE = /^-|[\s'"`$\\;&<>|(){},\p{Cc}]/u;
+/** What `cmd.exe` interprets in addition. */
+const UNSAFE_FOR_CMD = /[%^!]/;
 
 /** Replaces the tokens of a proxy command like OpenSSH. */
 export function expandProxyCommand(host: SSHHost): string {
@@ -25,7 +27,7 @@ export function expandProxyCommand(host: SSHHost): string {
     if (key === '%') return '%';
     const value = values[key];
     if (value === undefined) throw new Error(`Der Proxy-Befehl enthält „${token}“. Möglich sind %h, %p, %r, %n und %%.`);
-    if (UNSAFE_VALUE.test(value)) throw new Error(`Der Proxy-Befehl kann „${value}“ nicht verwenden: Leerzeichen und Sonderzeichen der Shell sind darin nicht erlaubt.`);
+    if (UNSAFE_VALUE.test(value) || (process.platform === 'win32' && UNSAFE_FOR_CMD.test(value))) throw new Error(`Der Proxy-Befehl kann „${value}“ nicht verwenden: Leerzeichen und Sonderzeichen der Shell sind darin nicht erlaubt.`);
     return value;
   });
 }
@@ -37,18 +39,35 @@ export function stopProxyCommands(): void {
   for (const stop of running) stop();
 }
 
+/** Starts a command line in the shell of the system. */
+function startInShell(command: string, env: NodeJS.ProcessEnv): ChildProcessWithoutNullStreams {
+  const cwd = os.homedir();
+  if (process.platform === 'win32') {
+    // With /s everything between the first and the last quote is the command, as it was typed.
+    return spawn(env.ComSpec || 'cmd.exe', ['/d', '/s', '/c', `"${command}"`], { cwd, env, windowsHide: true, windowsVerbatimArguments: true });
+  }
+  // `detached` makes it the leader of a process group, which can be ended as a whole.
+  return spawn(userShell(), ['-c', `exec ${command}`], { cwd, env, detached: true });
+}
+
 /**
  * Starts the proxy command of a host; its input and output are the connection to the server. The
  * command ends together with the stream, including the processes it has started itself.
  * It has `connectTimeoutMs` for the first byte of the server.
  */
 export function startProxyCommand(host: SSHHost, env: NodeJS.ProcessEnv, connectTimeoutMs: number): Duplex {
-  // `detached` makes it the leader of a process group, which can be ended as a whole.
-  const child = spawn(userShell(), ['-c', `exec ${expandProxyCommand(host)}`], { cwd: os.homedir(), env, detached: true });
+  const child = startInShell(expandProxyCommand(host), env);
   let stderr = '';
   let isConnected = false;
 
   const signalGroup = (signal: NodeJS.Signals): void => {
+    if (process.platform === 'win32') {
+      // Windows knows neither signals nor process groups, but whose child a process is.
+      if (child.pid && child.exitCode === null) {
+        spawn('taskkill', ['/pid', String(child.pid), '/t', '/f'], { stdio: 'ignore', windowsHide: true }).on('error', () => {});
+      }
+      return;
+    }
     try {
       process.kill(-child.pid!, signal);
     } catch {

@@ -31,6 +31,12 @@ import { deployKey } from './services/KeyDeployment';
 const APP_DISPLAY_NAME = 'Wayterm';
 app?.setName('putty-plus');
 
+const IS_WINDOWS = process.platform === 'win32';
+/** Height of the header (App.tsx), which has the window buttons of Windows in it. */
+const HEADER_HEIGHT = 40;
+// The same as `appId` in package.json. Without it Windows shows no notifications.
+if (IS_WINDOWS) app?.setAppUserModelId('com.wayterm.app');
+
 let win: BrowserWindow | null = null;
 let hostStore: HostStore;
 let sshLinks: SshLinks;
@@ -109,7 +115,21 @@ async function reloadWindow(ignoreCache: boolean): Promise<void> {
   else target.webContents.reload();
 }
 
+/** Windows needs no menu bar to copy and paste in text fields, and its shortcuts would get in the way of the shell. */
+function handleWindowsKeys(target: BrowserWindow): void {
+  target.webContents.on('before-input-event', (event, { type, key, control, shift, alt }) => {
+    if (type !== 'keyDown' || alt) return;
+    const withShift = control && shift ? key.toUpperCase() : '';
+    if (key === 'F11' && !control && !shift) target.setFullScreen(!target.isFullScreen());
+    else if (withShift === 'R') void reloadWindow(false);
+    else if (withShift === 'I') target.webContents.toggleDevTools();
+    else return;
+    event.preventDefault();
+  });
+}
+
 function createMenu() {
+  if (IS_WINDOWS) return Menu.setApplicationMenu(null);
   const isMac = process.platform === 'darwin';
   const template: any[] = [
     ...(isMac
@@ -280,9 +300,10 @@ function createWindow() {
       : {}),
     minWidth: 960,
     minHeight: 600,
-    titleBarStyle: 'hiddenInset',
-    // Centred in the collapsed sidebar (Navigation.tsx), which is just wide enough for them.
-    trafficLightPosition: { x: 10, y: 16 },
+    ...(IS_WINDOWS
+      ? { titleBarStyle: 'hidden' as const, titleBarOverlay: { color: '#09090b', symbolColor: '#a1a1aa', height: HEADER_HEIGHT - 1 } }
+      // Centred in the collapsed sidebar (Navigation.tsx), which is just wide enough for them.
+      : { titleBarStyle: 'hiddenInset' as const, trafficLightPosition: { x: 10, y: 16 } }),
     backgroundColor: '#09090b',
     webPreferences: {
       preload: preloadPath,
@@ -305,6 +326,8 @@ function createWindow() {
   win.on('move', () => {
     if (win) saveWindowState(win);
   });
+
+  if (IS_WINDOWS) handleWindowsKeys(win);
 
   const webContents = win.webContents;
   // Web pages belong in the browser.
@@ -462,7 +485,7 @@ function registerIpcHandlers() {
   ipcMain.handle('monitor:containerLogs', (_, { host, engine, containerId, lines }) => serverMonitor.containerLogs(host, engine, containerId, lines));
   ipcMain.handle('monitor:containerAction', (_, { host, engine, containerId, action }) => serverMonitor.containerAction(host, engine, containerId, action));
 
-  // Local Terminal (PTY / zsh on macOS)
+  // Local Terminal (PTY)
   ipcMain.handle('pty:connect', (event, { sessionId, cols, rows, options }) => {
     return localTerminalService.spawn(sessionId, cols, rows, event.sender, {
       shellIntegration: options?.shellIntegration === true,
@@ -633,12 +656,17 @@ function registerIpcHandlers() {
   });
   ipcMain.handle('scrollback:take', (_, id: unknown) => scrollbackStore.take(id));
   // Native window chrome follows the renderer's app theme (traffic lights, resize background).
-  ipcMain.on('window:setAppearance', (event, appearance: { mode?: unknown; backgroundColor?: unknown }) => {
-    const { mode, backgroundColor } = appearance ?? {};
+  ipcMain.on('window:setAppearance', (event, appearance: Record<string, unknown> | undefined) => {
+    const { mode, backgroundColor, headerColor, symbolColor } = appearance ?? {};
+    const isColor = (value: unknown): value is string => typeof value === 'string' && /^#[0-9a-f]{6}$/i.test(value);
     if (mode !== 'dark' && mode !== 'light') return;
-    if (typeof backgroundColor !== 'string' || !/^#[0-9a-f]{6}$/i.test(backgroundColor)) return;
+    if (!isColor(backgroundColor)) return;
     nativeTheme.themeSource = mode;
-    BrowserWindow.fromWebContents(event.sender)?.setBackgroundColor(backgroundColor);
+    const target = BrowserWindow.fromWebContents(event.sender);
+    target?.setBackgroundColor(backgroundColor);
+    if (IS_WINDOWS && isColor(headerColor) && isColor(symbolColor)) {
+      target?.setTitleBarOverlay({ color: headerColor, symbolColor, height: HEADER_HEIGHT - 1 });
+    }
   });
   // File Picker Dialogs. Since Electron 43 macOS no longer remembers the last folder and
   // dialogs without defaultPath open in Downloads, so the last used folder is tracked here.
@@ -768,7 +796,17 @@ if (app) {
     }
   });
 
+  // macOS takes care of that itself. Two at once would overwrite each other's hosts and settings.
+  const isFirst = !IS_WINDOWS || app.requestSingleInstanceLock();
+  if (!isFirst) app.quit();
+  app.on('second-instance', () => {
+    if (!win) return;
+    if (win.isMinimized()) win.restore();
+    win.focus();
+  });
+
   app.whenReady().then(() => {
+    if (!isFirst) return;
     createMenu();
     hostStore = new HostStore();
     const resolveHosts = () => hostStore.getHosts();

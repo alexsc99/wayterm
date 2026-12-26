@@ -8,6 +8,7 @@ import { describeLoad, formatPercent, loadLevel } from '../../utils/monitorForma
 import { isNobodyWatching, isServerUnavailable } from '../../utils/serverStatus';
 import { loadTerminalSettings } from '../../utils/terminalSettings';
 import { LEVEL_TEXT } from './levels';
+import { SYSTEM_WORDS } from '../../utils/platform';
 
 const REFRESH_MS = 5000;
 const MAX_REFRESH_MS = 60_000;
@@ -89,7 +90,7 @@ const LoadDisplay: React.FC<LoadDisplayProps> = ({ sessionId = '', server, refus
   const isLocal = !server || isServerIgnored;
   const Icon = isLocal ? Laptop : Server;
   const user = load?.user ?? (isLocal ? '' : server.username);
-  const name = isLocal ? 'dieses Macs' : `von ${hostName(server)}`;
+  const name = isLocal ? SYSTEM_WORDS.ofThisComputer : `von ${hostName(server)}`;
   const title = [
     problem ? `Auslastung ${name} unbekannt: ${problem}` : `Auslastung ${name}`,
     isServerIgnored && 'Die Anzeige für Server ist in den Terminal-Einstellungen ausgeschaltet.',

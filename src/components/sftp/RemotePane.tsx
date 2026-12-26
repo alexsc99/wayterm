@@ -25,6 +25,8 @@ import { PaneHeader } from './PaneHeader';
 import { RemoteNotice } from './RemoteNotice';
 import { useFileView } from './useFileView';
 import type { RemoteFolder } from './useRemoteFolder';
+import { SYSTEM_WORDS } from '../../utils/platform';
+import { shortcutName } from '../../utils/shortcuts';
 
 /** Marks a drag of entries of the server. Only this app can use them, so the entries themselves are not in it. */
 export const REMOTE_FILES = 'application/x-wayterm-remote';
@@ -240,12 +242,12 @@ export const RemotePane: React.FC<RemotePaneProps> = ({
             <span>Herunterladen</span>
           </button>
           <IconButton icon={FileText} label="Bearbeiten" shortcut="Return" disabled={!single || single.isDirectory} onClick={() => single && onAction('edit', [single])} />
-          <IconButton icon={FolderOutput} label="Für den Finder bereitstellen" disabled={isEmpty} onClick={() => onAction('prepare', selected)} />
+          <IconButton icon={FolderOutput} label={`Für den ${SYSTEM_WORDS.fileManager} bereitstellen`} disabled={isEmpty} onClick={() => onAction('prepare', selected)} />
           <IconButton icon={Copy} label="Pfad kopieren" disabled={isEmpty} onClick={() => onAction('copyPath', selected)} />
           <span className="flex-1" />
           <IconButton icon={LockKeyhole} label="Rechte ändern" disabled={isEmpty} onClick={() => onAction('permissions', selected)} />
           <IconButton icon={Edit2} label="Umbenennen" shortcut="F2" disabled={!single} onClick={() => single && openForm(single)} />
-          <IconButton icon={Trash2} label="Auf dem Server löschen" shortcut="⌘⌫" isDangerous disabled={isEmpty} onClick={() => onAction('delete', selected)} />
+          <IconButton icon={Trash2} label="Auf dem Server löschen" shortcut={shortcutName('⌘⌫')} isDangerous disabled={isEmpty} onClick={() => onAction('delete', selected)} />
         </div>
       </div>
     </PaneFrame>

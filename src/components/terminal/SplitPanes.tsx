@@ -126,7 +126,7 @@ export const EmptyPane: React.FC<EmptyPaneProps> = ({
       <TermIcon className="w-7 h-7 shrink-0 text-blue-400" />
       <h3 className="text-sm text-zinc-200">{hasSessions ? 'Sitzung auswählen oder neu öffnen' : 'Keine aktive Terminal-Sitzung'}</h3>
       <button type="button" className="text-xs rounded bg-blue-600 hover:bg-blue-500 px-3 py-2 text-white transition-colors cursor-pointer" onClick={(event) => onOpenSessionMenu(event.currentTarget, pane)} aria-label={`Sitzung für Bereich ${pane + 1} öffnen`} aria-haspopup="menu">Neue Sitzung öffnen …</button>
-      {!hasSessions && <button type="button" className="text-xs text-blue-400 underline cursor-pointer" onClick={onNewLocalSession}>Lokales Mac-Terminal starten</button>}
+      {!hasSessions && <button type="button" className="text-xs text-blue-400 underline cursor-pointer" onClick={onNewLocalSession}>Lokales Terminal starten</button>}
     </div>
   </div>
 );

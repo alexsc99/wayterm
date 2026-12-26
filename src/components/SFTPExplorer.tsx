@@ -19,6 +19,8 @@ import { useFileDropGuard } from './sftp/useFileDropGuard';
 import { useLocalFolder } from './sftp/useLocalFolder';
 import { useRemoteFolder } from './sftp/useRemoteFolder';
 import { useTransferQueue } from './sftp/useTransferQueue';
+import { SYSTEM_WORDS } from '../utils/platform';
+import { isLocalFolder } from '../utils/localPath';
 
 interface SFTPExplorerProps {
   hosts: SSHHost[];
@@ -102,6 +104,7 @@ export const SFTPExplorer: React.FC<SFTPExplorerProps> = ({
   const enqueue = (kind: 'upload' | 'download', files: TransferSource[]) => {
     if (!host || files.length === 0) return;
     if (!remote.isListed) return showError('Öffne erst rechts einen Ordner auf dem Server.');
+    if (kind === 'download' && !isLocalFolder(local.path)) return showError('Öffne erst links ein Laufwerk oder einen Ordner.');
     const added = queue.add({ kind, host, folder: kind === 'upload' ? remote.path : local.path }, files);
     if (added === 0) show('info', 'Das steht schon in der Liste der Übertragungen.');
   };
@@ -111,14 +114,14 @@ export const SFTPExplorer: React.FC<SFTPExplorerProps> = ({
       .map((file) => ({ path: window.electronAPI?.getPathForFile(file) ?? '', name: file.name }))
       // An image dragged out of a web page is nowhere on the disk.
       .filter(({ path }) => path !== '');
-    if (files.length === 0) return showError('Hochladen lassen sich nur Dateien und Ordner aus dem Finder.');
+    if (files.length === 0) return showError(`Hochladen lassen sich nur Dateien und Ordner aus dem ${SYSTEM_WORDS.fileManager}.`);
     enqueue('upload', files);
   };
 
   const prepareForFinder = (files: RemoteFileItem[]) => {
     if (!host) return;
     const isAdded = queue.addForDrag(host, files.length === 1 ? files[0].name : countFiles(files), files.map(({ path }) => path));
-    if (!isAdded) show('info', 'Das wird schon für den Finder bereitgestellt.');
+    if (!isAdded) show('info', `Das wird schon für den ${SYSTEM_WORDS.fileManager} bereitgestellt.`);
   };
 
   // ── Files on the server ──────────────────────────────────────────────

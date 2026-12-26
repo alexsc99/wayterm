@@ -64,6 +64,11 @@
   -webkit-app-region: drag;
 }
 
+/* On Windows the header has the window buttons in it, elsewhere the variables do not exist. */
+.window-controls-space {
+  padding-right: calc(1.25rem + 100vw - env(titlebar-area-x, 0px) - env(titlebar-area-width, 100vw));
+}
+
 .no-drag {
   -webkit-app-region: no-drag;
 }

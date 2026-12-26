@@ -132,6 +132,20 @@ describe('names sent by the server', () => {
     expect(fs.readdirSync(path.join(dir, 'home')).sort()).toEqual(['.zshrc', 'Downloads']);
   };
 
+  it.runIf(process.platform === 'win32')('bleiben auf Windows im Ordner', async () => {
+    const names = ['harmlos.txt', '..\\..\\.zshrc', '..\\neu.txt', 'C:\\Windows\\Temp\\x', 'a:b', 'nul', 'ende.'];
+    const safe = ['harmlos.txt', '..＼..＼.zshrc', '..＼neu.txt', 'C：＼Windows＼Temp＼x', 'a：b', 'nul_', 'ende．'].sort();
+    await download(hostileSftp(names), '/srv/ordner');
+    untouched();
+    expect(filesIn(path.dirname(target))).toEqual(safe.map((name) => path.join('ordner', name)));
+    server?.stop();
+    fs.rmSync(target, { recursive: true });
+    const records = names.map((name) => `C0644 1 ${name}\n`).flatMap((header) => [header, 'x\0']);
+    await download(hostileScp(['D0755 0 ordner\n', ...records, 'E\n'], true), '/srv/ordner');
+    untouched();
+    expect(filesIn(path.dirname(target))).toEqual(safe.map((name) => path.join('ordner', name)));
+  });
+
   it.each(['../../.zshrc', '../neu.txt', 'unter/ordner.txt', '/etc/x', 'a\0b'])(
     'aborts an SFTP folder download for the name %j',
     async (name) => {

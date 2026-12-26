@@ -1,6 +1,20 @@
 # Wayterm
 
-SSH-, SFTP-, SCP- und Seriell-Terminal für macOS (Apple Silicon), gebaut mit Electron, React und xterm.js.
+SSH-, SFTP-, SCP- und Seriell-Terminal für macOS (Apple Silicon) und Windows (64 Bit), gebaut mit Electron, React und xterm.js.
+
+## Herunterladen
+
+Unter [Releases](https://github.com/alexsc99/wayterm/releases/latest) liegen beide Versionen:
+
+- **Windows 10 und 11:** `Wayterm-…-Windows-Setup.exe` herunterladen und starten. Administratorrechte sind nicht nötig. Ohne Installation: `Wayterm-…-Windows.zip` entpacken und `Wayterm.exe` starten.
+- **macOS (Apple Silicon):** `Wayterm-…-Mac.zip` entpacken und `Wayterm.app` in den Ordner „Programme“ ziehen.
+
+Beide sind nicht mit einem gekauften Zertifikat signiert, deshalb warnt das System beim ersten Start:
+
+- **Windows:** im Hinweis von SmartScreen auf **Weitere Informationen** und dann auf **Trotzdem ausführen** klicken.
+- **macOS:** die Meldung schließen, dann unter **Systemeinstellungen › Datenschutz & Sicherheit** auf **Dennoch öffnen** klicken.
+
+Ob eine Datei unverändert ist, zeigt der Vergleich mit `SHA256SUMS.txt` aus demselben Release.
 
 ## Funktionen
 
@@ -22,7 +36,16 @@ SSH-, SFTP-, SCP- und Seriell-Terminal für macOS (Apple Silicon), gebaut mit El
 - **Sicherung:** Hosts, Snippets, Tab-Gruppen und Einstellungen als Datei sichern und übernehmen. Passwörter sind nur dabei, wenn du ein Sicherungs-Passwort festlegst, und dann verschlüsselt.
 - Import von Hosts aus `~/.ssh/config`, samt ProxyJump und ProxyCommand
 
-Gespeicherte Passwörter werden mit dem macOS-Schlüsselbund (Electron `safeStorage`) verschlüsselt.
+Gespeicherte Passwörter werden mit dem Schlüsselbund von macOS oder der Datenschutz-Schnittstelle von Windows (DPAPI) verschlüsselt (Electron `safeStorage`).
+
+## Unterschiede auf Windows
+
+- **Tastenkürzel:** Statt ⌘ gilt Strg. Im Terminal kommt Umschalt dazu, damit Strg+C, Strg+D und die anderen bei der Shell ankommen: Strg+Umschalt+T neuer Tab, +W schließen, +F suchen, +K leeren, +E Befehlseditor, +P Befehlspalette, +D und +S teilen, +G Raster, +A letzte Ausgabe kopieren, +L Passwort senden. Strg+C kopiert, wenn etwas markiert ist, und unterbricht sonst. Alt+Pfeil wechselt den Bereich. Die Kürzel stehen auch an den Knöpfen.
+- **Lokales Terminal:** PowerShell 7, wenn sie installiert ist, sonst Windows PowerShell. Die Shell-Integration gibt es dort nicht, für SSH-Hosts aber schon.
+- **Dateien:** Laufwerke wechselst du in der Pfadzeile über „PC“. Zeichen, die Windows in Dateinamen nicht erlaubt, werden beim Herunterladen durch gleich aussehende ersetzt.
+- **ssh-agent:** Wayterm nutzt den Dienst „OpenSSH Authentication Agent“, wenn er läuft.
+- **Tunnel** enden mit dem Fenster, weil Windows die App dann beendet.
+- **Umzug vom Mac:** auf dem Mac eine Sicherung mit Passwort anlegen und auf dem PC einspielen. Schlüsseldateien kopierst du selbst nach `C:\Users\…\.ssh`.
 
 ## iPhone und iPad
 
@@ -39,6 +62,7 @@ npm run lint
 npm test
 npm run signing:setup   # einmalig: lokale Signatur-Identität im Anmelde-Schlüsselbund anlegen
 npm run install:app     # baut, signiert und installiert nach /Applications/Wayterm.app
+npm run dist:win        # Windows-Installer und Zip, auf einem Windows-PC auszuführen
 ```
 
 Die App wird mit dem selbst erstellten Zertifikat „Wayterm Local Signing“ signiert. Dadurch bleibt ihre Identität über Neubauten hinweg gleich, und „Immer erlauben“ beim Zugriff auf den Schlüsselbund gilt dauerhaft. Fehlt das Zertifikat, wird ad hoc signiert; dann fragt macOS nach jedem Neubau wieder nach dem Schlüsselbund-Passwort.
@@ -47,9 +71,19 @@ Die App wird mit dem selbst erstellten Zertifikat „Wayterm Local Signing“ si
 
 Die App ist nicht notarisiert; auf anderen Macs warnt Gatekeeper beim ersten Start.
 
+### Neue Version veröffentlichen
+
+Version in `package.json` und `package-lock.json` erhöhen, den Text des Releases nach `.github/releases/v<Version>.md` schreiben, committen und einen Tag pushen:
+
+```sh
+git tag v1.12.0 && git push origin v1.12.0
+```
+
+GitHub baut dann beide Versionen auf eigenen Rechnern, prüft sie und legt das Release an (`.github/workflows/release.yml`).
+
 ## Daten
 
-Hosts, Host-Keys und Einstellungen liegen unter `~/Library/Application Support/putty-plus`. Der Ordner trägt noch den Namen aus der Zeit vor der Umbenennung in Wayterm. Der interne App-Name ist absichtlich festgehalten (`electron/main.ts`), weil sich daran auch der Schlüsselbund-Eintrag `putty-plus Safe Storage` orientiert, der die gespeicherten Passwörter schützt.
+Hosts, Host-Keys und Einstellungen liegen unter `~/Library/Application Support/putty-plus`, auf Windows unter `%APPDATA%\putty-plus`. Der Ordner trägt noch den Namen aus der Zeit vor der Umbenennung in Wayterm. Der interne App-Name ist absichtlich festgehalten (`electron/main.ts`), weil sich daran auch der Schlüsselbund-Eintrag `putty-plus Safe Storage` orientiert, der die gespeicherten Passwörter schützt.
 
 Dort liegen außerdem die Startdateien der lokalen Shell-Integration (`shell-integration/`) und beim Beenden der Terminal-Inhalt offener Tabs (`scrollback/`, nur für den Besitzer lesbar, wird beim nächsten Start eingelesen und gelöscht). Der gespeicherte Inhalt kann Geheimnisse enthalten; die Option lässt sich in den Terminal-Einstellungen abschalten.
 

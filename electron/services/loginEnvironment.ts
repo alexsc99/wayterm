@@ -25,6 +25,8 @@ export function forgetLoginEnvironment(): void {
 }
 
 function readLoginEnvironment(): Promise<NodeJS.ProcessEnv> {
+  // Windows gives every program the whole environment.
+  if (process.platform === 'win32') return Promise.resolve({ ...process.env });
   return new Promise((resolve) => {
     const shell = userShell();
     // Startup files may print something, so the variables are enclosed in markers. Only absolute paths

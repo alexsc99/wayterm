@@ -146,7 +146,7 @@ export const HostList: React.FC<HostListProps> = ({
   };
 
   const keyNameOf = ({ keyPath }: SSHHost): string =>
-    keys.find(({ path }) => path === keyPath)?.name ?? (keyPath ? keyPath.split('/').pop() ?? keyPath : 'SSH-Key');
+    keys.find(({ path }) => path === keyPath)?.name ?? (keyPath ? keyPath.split(/[\\/]/).pop() ?? keyPath : 'SSH-Key');
 
   const renderCards = (members: SSHHost[]) => (
     <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
