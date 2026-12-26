@@ -92,15 +92,16 @@ export const Navigation: React.FC<NavigationProps> = ({
 
   return (
     <aside
-      className={`app-navigation h-screen border-r flex flex-col justify-between select-none shrink-0 z-20 transition-all duration-200 ${
-        isCollapsed ? 'w-20' : 'w-64'
+      style={{ gridArea: 'nav' }}
+      className={`app-navigation min-h-0 border-r flex flex-col justify-between select-none z-20 transition-[width] duration-200 ${
+        isCollapsed ? 'w-12' : 'w-64'
       }`}
     >
-      {/* Brand next to the window buttons of macOS. Collapsed there is only room for those; the header has the same toggle. Windows has its buttons there. */}
       <div>
-        <div className={`h-14 titlebar-drag-region flex items-center justify-between border-b border-zinc-800/50 ${isCollapsed ? '' : IS_WINDOWS ? 'pl-4 pr-3' : 'pl-20 pr-3'}`}>
-          {!isCollapsed && (
-            <div className="flex items-center gap-2.5 no-drag">
+        {/* Brand next to the window buttons of macOS. Collapsed these are in the header, which has the same toggle. */}
+        {!isCollapsed && (
+          <div className={`h-14 titlebar-drag-region flex justify-between border-b border-zinc-800/50 pr-3 ${IS_WINDOWS ? 'items-center pl-4' : 'items-start pt-2 pl-[84px]'}`}>
+            <div className={`flex gap-2.5 no-drag ${IS_WINDOWS ? 'items-center' : 'items-start'}`}>
               <div className="w-6 h-6 shrink-0 rounded-lg bg-blue-600 flex items-center justify-center font-bold text-xs text-white shadow-sm">
                 W
               </div>
@@ -113,22 +114,21 @@ export const Navigation: React.FC<NavigationProps> = ({
                 </div>
               </div>
             </div>
-          )}
-
-          {!isCollapsed && onCollapse && (
-            <button
-              onClick={onCollapse}
-              aria-label="Seitenleiste einklappen"
-              aria-expanded
-              aria-controls="main-navigation"
-              className="p-1 rounded-lg text-zinc-400 hover:text-zinc-200 hover:bg-zinc-800 transition-colors no-drag cursor-pointer"
-              title={`Seitenleiste einklappen (${shortcutName('⌘B')})`}
-            >
-              <PanelLeftClose className="w-4 h-4" />
-            </button>
-          )}
-        </div>
-        <div className={`px-3 ${isCollapsed ? 'pt-3' : 'pt-4'}`}>
+            {onCollapse && (
+              <button
+                onClick={onCollapse}
+                aria-label="Seitenleiste einklappen"
+                aria-expanded
+                aria-controls="main-navigation"
+                className="p-1 rounded-lg text-zinc-400 hover:text-zinc-200 hover:bg-zinc-800 transition-colors no-drag cursor-pointer"
+                title={`Seitenleiste einklappen (${shortcutName('⌘B')})`}
+              >
+                <PanelLeftClose className="w-4 h-4" />
+              </button>
+            )}
+          </div>
+        )}
+        <div className={isCollapsed ? 'pt-1.5' : 'px-3 pt-4'}>
           {!isCollapsed && (
             <div className="px-3 pb-2 text-[10px] uppercase font-bold tracking-wider text-zinc-500">
               Bereiche
@@ -147,8 +147,8 @@ export const Navigation: React.FC<NavigationProps> = ({
                   aria-current={isActive ? 'page' : undefined}
                   aria-label={`${tab.label}${tab.id === 'terminal' ? `, ${activeSessionCount} aktive ${activeSessionCount === 1 ? 'Sitzung' : 'Sitzungen'}` : ''}`}
                   title={isCollapsed ? `${tab.label} — ${tab.description}` : undefined}
-                  className={`w-full flex items-center rounded-xl text-xs transition-all cursor-pointer group text-left ${
-                    isCollapsed ? 'justify-center p-2.5 my-1' : 'justify-between px-3 py-2.5 my-0.5'
+                  className={`flex items-center text-xs transition-colors cursor-pointer group text-left ${
+                    isCollapsed ? 'w-9 h-9 mx-auto rounded-lg justify-center' : 'w-full rounded-xl justify-between px-3 py-2.5 my-0.5'
                   } ${
                     isActive
                       ? 'app-navigation-current border shadow-sm font-semibold'
@@ -203,12 +203,12 @@ export const Navigation: React.FC<NavigationProps> = ({
       </div>
 
       {/* Bottom Section: Action & Info */}
-      <div className={`border-t border-zinc-800/80 no-drag ${isCollapsed ? 'p-2 space-y-2' : 'p-3 space-y-2.5'}`}>
+      <div className={`border-t border-zinc-800/80 no-drag ${isCollapsed ? 'py-2' : 'p-3 space-y-2.5'}`}>
         {isCollapsed ? (
-          <div className="flex flex-col items-center gap-2">
+          <div className="flex flex-col items-center gap-1.5">
             <button
               onClick={onNewHost}
-              className="w-10 h-10 rounded-xl bg-blue-600 hover:bg-blue-500 text-white flex items-center justify-center shadow-sm transition-colors cursor-pointer"
+              className="w-9 h-9 rounded-lg bg-blue-600 hover:bg-blue-500 text-white flex items-center justify-center shadow-sm transition-colors cursor-pointer"
               aria-label="Neuen SSH-Host anlegen"
               title="Neuen SSH-Host anlegen"
             >
@@ -217,7 +217,7 @@ export const Navigation: React.FC<NavigationProps> = ({
             {onOpenSerialModal && (
               <button
                 onClick={onOpenSerialModal}
-                className="w-10 h-10 rounded-xl bg-amber-600/20 hover:bg-amber-600/30 border border-amber-500/40 text-amber-300 flex items-center justify-center transition-colors cursor-pointer"
+                className="w-9 h-9 rounded-lg bg-amber-600/20 hover:bg-amber-600/30 border border-amber-500/40 text-amber-300 flex items-center justify-center transition-colors cursor-pointer"
                 aria-label="Serielles Gerät verbinden"
                 title="Serielles Gerät verbinden"
               >
@@ -228,7 +228,7 @@ export const Navigation: React.FC<NavigationProps> = ({
               <button
                 onMouseDown={(event) => event.preventDefault()}
                 onClick={onOpenAppearance}
-                className="w-10 h-10 rounded-xl bg-zinc-800/60 hover:bg-zinc-800 text-zinc-300 flex items-center justify-center transition-colors cursor-pointer"
+                className="w-9 h-9 rounded-lg bg-zinc-800/60 hover:bg-zinc-800 text-zinc-300 flex items-center justify-center transition-colors cursor-pointer"
                 aria-label="Erscheinungsbild & Themes"
                 title="Erscheinungsbild & Themes"
               >

@@ -302,8 +302,8 @@ function createWindow() {
     minHeight: 600,
     ...(IS_WINDOWS
       ? { titleBarStyle: 'hidden' as const, titleBarOverlay: { color: '#09090b', symbolColor: '#a1a1aa', height: HEADER_HEIGHT - 1 } }
-      // Centred in the collapsed sidebar (Navigation.tsx), which is just wide enough for them.
-      : { titleBarStyle: 'hiddenInset' as const, trafficLightPosition: { x: 10, y: 16 } }),
+      // Centred in the header (App.tsx), where they are while the sidebar is collapsed.
+      : { titleBarStyle: 'hiddenInset' as const, trafficLightPosition: { x: 12, y: 13 } }),
     backgroundColor: '#09090b',
     webPreferences: {
       preload: preloadPath,
