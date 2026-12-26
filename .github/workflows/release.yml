@@ -1,6 +1,10 @@
 # Baut Wayterm für macOS und Windows und legt beides in ein Release, sobald ein Versions-Tag gepusht wird:
 #   git tag v1.12.0 && git push origin v1.12.0
 # Von Hand gestartet entstehen nur die Dateien des Laufs, kein Release.
+#
+# Mac-Rechner sind bei GitHub manchmal lange nicht frei, dann bricht GitHub den Job nach etwa 15 Minuten ab. Deshalb
+# erscheint das Release schon mit der Windows-Version, und die Mac-Version kommt dazu, sobald sie gebaut ist. Findet
+# sich gar kein Mac, holt „Re-run failed jobs“ in diesem Lauf das später nach.
 name: Release
 
 on:
@@ -11,10 +15,14 @@ on:
 permissions:
   contents: read
 
+env:
+  TAG: ${{ github.ref_name }}
+  MAC_FOLGT: '> Die Mac-Version wird noch gebaut und erscheint hier, sobald sie fertig ist.'
+
 jobs:
-  mac:
-    # Für macos-latest gibt es oft lange keinen freien Rechner.
-    runs-on: macos-15
+  # Entscheidet über das Release, auch wenn kein Mac frei ist.
+  tests:
+    runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-node@v7
@@ -23,17 +31,13 @@ jobs:
           cache: npm
       - run: npm ci
       - run: npm run lint
-      - run: npm test
-      - run: npm run dist
-      - name: Paket schnüren
-        run: |
-          version=$(node -p "require('./package.json').version")
-          ditto -c -k --keepParent release.noindex/mac-arm64/Wayterm.app "Wayterm-$version-Mac.zip"
-      - uses: actions/upload-artifact@v7
-        with:
-          name: mac
-          path: Wayterm-*-Mac.zip
-          if-no-files-found: error
+      # Diese Dateien brauchen Werkzeuge von macOS und laufen nur dort, in den Mac-Jobs.
+      - run: |
+          for datei in changeMode dragOut hostStore keyDeployment localLoad login loginEnvironment serverMonitor; do
+            test -f "tests/$datei.test.ts"
+            set -- "$@" --exclude "tests/$datei.test.ts"
+          done
+          npx vitest run --testTimeout=20000 "$@"
 
   windows:
     runs-on: windows-latest
@@ -44,7 +48,7 @@ jobs:
           node-version: 22
           cache: npm
       - run: npm ci
-      # Die übrigen Tests brauchen eine Unix-Shell und einen sshd und laufen auf dem Mac.
+      # Die übrigen Tests brauchen eine Unix-Shell und laufen in den anderen Jobs.
       - run: npx vitest run tests/windows.test.ts
       - run: npx vitest run tests/folderDownload.test.ts -t "auf Windows"
       - run: npm run dist:win
@@ -63,26 +67,86 @@ jobs:
             release.noindex/Wayterm-*-Windows.zip
           if-no-files-found: error
 
+  mac:
+    # Für macos-latest gibt es oft lange keinen freien Rechner.
+    runs-on: macos-15
+    steps: &mac-schritte
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: npm test
+      - run: npm run dist
+      - name: Paket schnüren
+        run: |
+          version=$(node -p "require('./package.json').version")
+          ditto -c -k --keepParent release.noindex/mac-arm64/Wayterm.app "Wayterm-$version-Mac.zip"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: mac
+          path: Wayterm-*-Mac.zip
+          if-no-files-found: error
+          overwrite: true
+
+  mac-ersatz:
+    if: ${{ !cancelled() && needs.mac.result != 'success' }}
+    needs: mac
+    runs-on: macos-26
+    steps: *mac-schritte
+
   release:
     if: startsWith(github.ref, 'refs/tags/v')
-    needs: [mac, windows]
+    needs: [tests, windows]
     runs-on: ubuntu-latest
     permissions:
       contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
     steps:
       - uses: actions/checkout@v7
       - uses: actions/download-artifact@v8
         with:
+          name: windows
           path: pakete
-          merge-multiple: true
       - name: Passt der Tag zur Version?
-        run: test "$GITHUB_REF_NAME" = "v$(node -p "require('./package.json').version")"
+        run: test "$TAG" = "v$(node -p "require('./package.json').version")"
       - name: Prüfsummen
         run: cd pakete && sha256sum * | tee SHA256SUMS.txt
       - name: Release anlegen
-        env:
-          GH_TOKEN: ${{ github.token }}
         run: |
-          notes=".github/releases/$GITHUB_REF_NAME.md"
-          if [ -f "$notes" ]; then set -- --notes-file "$notes"; else set -- --generate-notes; fi
-          gh release create "$GITHUB_REF_NAME" pakete/* --title "Wayterm ${GITHUB_REF_NAME#v}" "$@"
+          datei=".github/releases/$TAG.md"
+          if [ -f "$datei" ]; then
+            { echo "$MAC_FOLGT"; echo; cat "$datei"; } > notizen.md
+            set -- --notes-file notizen.md
+          else
+            set -- --generate-notes --notes "$MAC_FOLGT"
+          fi
+          gh release create "$TAG" pakete/* --verify-tag --title "Wayterm ${TAG#v}" "$@"
+
+  mac-nachreichen:
+    if: >-
+      ${{ !cancelled() && needs.release.result == 'success'
+      && (needs.mac.result == 'success' || needs.mac-ersatz.result == 'success') }}
+    needs: [release, mac, mac-ersatz]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: mac
+          path: pakete
+      - name: Mac-Version zum Release legen
+        run: |
+          cd pakete
+          gh release download "$TAG" --pattern SHA256SUMS.txt --output bisher.txt
+          { grep -v -- '-Mac\.zip$' bisher.txt; sha256sum ./*-Mac.zip | sed 's|\./||'; } > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+          gh release upload "$TAG" ./*-Mac.zip SHA256SUMS.txt --clobber
+          gh release view "$TAG" --json body --jq .body | grep -vF "$MAC_FOLGT" | sed '/./,$!d' > notizen.md
+          gh release edit "$TAG" --notes-file notizen.md

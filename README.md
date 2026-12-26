@@ -81,7 +81,11 @@ Version in `package.json` und `package-lock.json` erhöhen, den Text des Release
 git tag v1.13.1 && git push origin v1.13.1
 ```
 
-GitHub baut dann beide Versionen auf eigenen Rechnern, prüft sie und legt das Release an (`.github/workflows/release.yml`).
+GitHub baut dann beide Versionen auf eigenen Rechnern und prüft sie (`.github/workflows/release.yml`). Das Release erscheint, sobald die Windows-Version fertig ist. Die Mac-Version kommt automatisch dazu, bis dahin steht ein Hinweis im Text des Releases.
+
+Manchmal hat GitHub keinen Mac-Rechner frei. Der Lauf versucht es dann mit einem zweiten Modell und endet nach etwa einer halben Stunde als fehlgeschlagen. Das Release mit der Windows-Version bleibt bestehen. Für die Mac-Version später unter „Actions“ den Lauf öffnen und „Re-run jobs“ → „Re-run failed jobs“ wählen.
+
+Auf GitHub laufen die meisten Tests unter Linux und entscheiden über das Release. Einige brauchen einen Mac. Deshalb vor dem Tag auf dem eigenen Mac `npm test` ausführen.
 
 ## Daten
 
