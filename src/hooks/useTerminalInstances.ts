@@ -10,6 +10,7 @@ import type { SSHSession, TerminalSettings } from '../types';
 import { SyntaxHighlighterSession } from '../utils/terminalColors';
 import type { HighlightRule } from '../utils/highlightRules';
 import type { SessionMeta, TerminalBridge, TerminalInstance, TerminalNoticeTone, Workspace } from '../components/terminal/model';
+import { SelectionCopy } from '../components/terminal/selectionCopy';
 import { ShellIntegrationTracker, type FinishedCommand } from '../components/terminal/shellIntegration';
 import { createTerminalKeyHandler, type TerminalKeyActions } from './useTerminalShortcuts';
 import { IS_WINDOWS, windowsPty } from '../utils/platform';
@@ -78,6 +79,8 @@ interface TerminalInstancesOptions extends TerminalKeyActions {
   onCommandFinished: (sessionId: string, command: FinishedCommand) => void;
   highlightRules: HighlightRule[];
   onHighlightTrigger: (sessionId: string, rule: HighlightRule, match: string) => void;
+  /** The user has selected something in a program with mouse support, which has not copied it. */
+  onProgramKeepsSelection: () => void;
   showWorkspace: (workspace: Workspace) => void;
 }
 
@@ -284,9 +287,15 @@ export function useTerminalInstances(options: TerminalInstancesOptions) {
         const isProgramPath = IS_WINDOWS && session.type === 'local' && /\.exe\s*$/i.test(title);
         latestRef.current.updateSessionMeta(session.id, { title: isProgramPath ? undefined : title.trim() || undefined });
       });
-      // OSC 52: clipboard writes only (queries are never answered), behind a setting.
+      const selectionCopy = new SelectionCopy(term, {
+        isEnabled: () => settingsRef.current.copyOnSelect,
+        copy: (text) => latestRef.current.copyTextToClipboard(text, true),
+        onNothingCopied: () => latestRef.current.onProgramKeepsSelection(),
+      });
+      // OSC 52: clipboard writes only (queries are never answered), behind a setting or after a selection with the mouse.
       const osc52Disposable = term.parser.registerOscHandler(52, (data) => {
-        if (!settingsRef.current.allowOsc52) return true;
+        const isSelection = selectionCopy.acceptsFromProgram();
+        if (!settingsRef.current.allowOsc52 && !isSelection) return true;
         const text = decodeOsc52(data);
         if (text) void latestRef.current.copyTextToClipboard(text, true);
         return true;
@@ -311,29 +320,17 @@ export function useTerminalInstances(options: TerminalInstancesOptions) {
       });
 
       // PuTTY-style Copy-on-Select & Configurable Right-Click
-      let selectionDebounce: ReturnType<typeof setTimeout> | null = null;
       const selectionDisposable = term.onSelectionChange(() => {
-        if (selectionDebounce) {
-          clearTimeout(selectionDebounce);
-          selectionDebounce = null;
-        }
-        if (!settingsRef.current.copyOnSelect) return;
         // Avoid overwriting clipboard while typing inside ⌘F search box
-        if (isSearchOpenRef.current && document.activeElement === searchInputRef.current) {
-          return;
-        }
-        if (!term.hasSelection()) return;
-
-        selectionDebounce = setTimeout(() => {
-          selectionDebounce = null;
-          if (term.hasSelection()) {
-            const selected = term.getSelection();
-            if (selected) {
-              void copyTextToClipboard(selected, true);
-            }
-          }
-        }, 60);
+        if (isSearchOpenRef.current && document.activeElement === searchInputRef.current) return;
+        selectionCopy.selected();
       });
+      // Before xterm gets the press, and after it has handled the release, wherever that happens.
+      const handleMouseDown = (e: MouseEvent) => {
+        selectionCopy.pressed(e);
+        window.addEventListener('mouseup', (release) => setTimeout(() => selectionCopy.released(release)), { capture: true, once: true });
+      };
+      domElement.addEventListener('mousedown', handleMouseDown, true);
 
       const handleContextMenu = async (e: MouseEvent) => {
         e.preventDefault();
@@ -341,16 +338,8 @@ export function useTerminalInstances(options: TerminalInstancesOptions) {
           setContextMenu({ x: e.clientX, y: e.clientY, sessionId: session.id });
           return;
         }
-        if (selectionDebounce) {
-          clearTimeout(selectionDebounce);
-          selectionDebounce = null;
-          if (term.hasSelection() && settingsRef.current.copyOnSelect) {
-            const pendingSelected = term.getSelection();
-            if (pendingSelected) {
-              await copyTextToClipboard(pendingSelected, false);
-            }
-          }
-        }
+        // Selected and pasted at once: the text has to be in the clipboard by then.
+        await selectionCopy.flush();
         const text = await readTextFromClipboard();
         term.clearSelection();
         term.focus();
@@ -368,15 +357,13 @@ export function useTerminalInstances(options: TerminalInstancesOptions) {
       domElement.addEventListener('paste', handleNativePaste, true);
 
       uiCleanupsRef.current.set(session.id, () => {
-        if (selectionDebounce) {
-          clearTimeout(selectionDebounce);
-          selectionDebounce = null;
-        }
+        selectionCopy.dispose();
         bellDisposable.dispose();
         selectionDisposable.dispose();
         titleDisposable.dispose();
         osc52Disposable.dispose();
         shellTracker.dispose();
+        domElement.removeEventListener('mousedown', handleMouseDown, true);
         domElement.removeEventListener('contextmenu', handleContextMenu);
         domElement.removeEventListener('paste', handleNativePaste, true);
       });

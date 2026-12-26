@@ -1,6 +1,6 @@
 {
   "name": "wayterm",
-  "version": "1.12.0",
+  "version": "1.12.1",
   "description": "SSH, SFTP and key manager for macOS and Windows",
   "main": "dist-electron/main.js",
   "scripts": {

@@ -25,7 +25,8 @@ Ob eine Datei unverändert ist, zeigt der Vergleich mit `SHA256SUMS.txt` aus dem
 - **Server-Überblick:** Auslastung, Festplatten, Prozesse sowie Docker- und Podman-Container (starten, stoppen, Logs) neben dem Terminal. Auf dem Server muss dafür nichts installiert werden. CPU, Arbeitsspeicher und Benutzer stehen auch in der Statusleiste, ohne SSH-Tab die Werte des Macs. Für die Werte eines Servers meldet sich Wayterm dort ein zweites Mal an; das lässt sich in den Terminal-Einstellungen abschalten.
 - **Eingabe:** macOS-Textnavigation (⌘←/⌘→ Zeilenanfang/-ende, ⌘⌫ Zeile löschen, ⌥←/⌥→ Wortsprung), Befehlseditor mit Verlauf pro Host (⌘E, Senden mit ⌘↵), Snippets mit Platzhaltern (`{{name}}`, `{{name:standard}}`), gespeichertes SSH-Passwort senden (⌘⌥P), Broadcast-Eingabe an frei wählbare Sitzungen
 - **Shell-Integration** (OSC 7/133; lokal für zsh, bash und fish automatisch, für SSH-Hosts per Host-Einstellung): Befehlsmarken mit Exit-Status am Rand, zum vorherigen/nächsten Prompt springen (⌘↑/⌘↓), Ausgabe des letzten Befehls kopieren (⌘⇧A), Benachrichtigung, wenn lange Befehle im Hintergrund enden, SFTP und „Duplizieren“ im aktuellen Verzeichnis. Für SSH startet Wayterm die Shell über einen Exec-Kanal mit temporären Startdateien; auf dem Server bleibt nichts zurück, die Begrüßung (MOTD) entfällt dabei.
-- **Ausgabe:** Live-Hervorhebung mit eigenen Regeln und Triggern (Mitteilung bei Treffer), Fenstertitel der Shell als Tab-Name, OSC 52 (Programme schreiben in die Zwischenablage, optional), korrekte Breite von Emoji/CJK (Unicode 11)
+- **Kopieren beim Markieren:** Markierter Text landet sofort in der Zwischenablage (abschaltbar in den Terminal-Einstellungen). Das gilt auch für Text, den tmux und ähnliche Programme nach dem Markieren mit der Maus selbst kopieren. Fängt ein Programm die Maus ab, ohne zu kopieren, hilft beim Markieren die gedrückte ⌥-Taste, auf Windows Umschalt.
+- **Ausgabe:** Live-Hervorhebung mit eigenen Regeln und Triggern (Mitteilung bei Treffer), Fenstertitel der Shell als Tab-Name, OSC 52 (Programme schreiben jederzeit in die Zwischenablage, optional), korrekte Breite von Emoji/CJK (Unicode 11)
 - **Erscheinungsbild (⌘,):** App-Themes (dunkel und hell) mit wählbarer Akzentfarbe, Terminal-Themes als Vorlagen oder mit frei einstellbaren Farben
 - **SSH:** Anmeldung mit Passwort, Schlüssel oder ssh-agent, auch mit zweitem Faktor (Einmalcode oder Bestätigung auf dem Handy), Jump-Host (ProxyJump), Proxy-Befehl (ProxyCommand, z. B. für gcloud, AWS SSM oder cloudflared), Agent-Weiterleitung, Host-Key-Prüfung. Braucht die Anmeldung dich selbst, teilen sich Terminals, Dateimanager und Tunnel eine Verbindung: ein Code genügt für alle.
 - **Tunnel:** Port-Weiterleitungen (`-L`, `-R`, `-D`/SOCKS5) starten mit dem ersten Terminal oder über „Tunnel“ auf der Host-Karte und laufen ohne offenen Tab weiter, bis du sie in der Statusleiste stoppst oder Wayterm beendest. Nach einer Unterbrechung kommen sie von selbst zurück; braucht der Host dich für die Anmeldung, warten sie, bis du dich wieder anmeldest. Einen gestoppten Tunnel startest du über „Tunnel“ auf der Host-Karte wieder.
@@ -76,7 +77,7 @@ Die App ist nicht notarisiert; auf anderen Macs warnt Gatekeeper beim ersten Sta
 Version in `package.json` und `package-lock.json` erhöhen, den Text des Releases nach `.github/releases/v<Version>.md` schreiben, committen und einen Tag pushen:
 
 ```sh
-git tag v1.12.0 && git push origin v1.12.0
+git tag v1.12.1 && git push origin v1.12.1
 ```
 
 GitHub baut dann beide Versionen auf eigenen Rechnern, prüft sie und legt das Release an (`.github/workflows/release.yml`).

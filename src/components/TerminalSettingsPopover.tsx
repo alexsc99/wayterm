@@ -271,7 +271,7 @@ export const TerminalSettingsPopover: React.FC<TerminalSettingsPopoverProps> = (
           />
         </label>
         <label className="flex items-center justify-between gap-2 cursor-pointer">
-          <span className="text-zinc-300">Programme dürfen in die Zwischenablage schreiben (OSC 52)</span>
+          <span className="text-zinc-300">Programme dürfen jederzeit in die Zwischenablage schreiben (OSC 52), nicht nur nach dem Markieren</span>
           <input
             type="checkbox"
             checked={settings.allowOsc52}

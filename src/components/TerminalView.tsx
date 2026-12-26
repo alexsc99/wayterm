@@ -30,6 +30,7 @@ import { useSessionRename } from '../hooks/useSessionRename';
 import { useTerminalPreferences } from '../hooks/useTerminalPreferences';
 import { useTerminalSearch } from '../hooks/useTerminalSearch';
 import { useAnchoredMenu } from '../hooks/useAnchoredMenu';
+import { FORCE_SELECTION_KEY } from './terminal/selectionCopy';
 import { useTerminalClipboard } from '../hooks/useTerminalClipboard';
 import { useTerminalInstances } from '../hooks/useTerminalInstances';
 import { useTerminalShortcuts } from '../hooks/useTerminalShortcuts';
@@ -215,6 +216,13 @@ export const TerminalView: React.FC<TerminalViewProps> = ({
   const { menuAnchor, setMenuAnchor, leaveMenu, menuRef, menuPosition } = useAnchoredMenu(rootContainerRef, focusPaneOrTrigger);
   const workspacesMenu = useAnchoredMenu(rootContainerRef, focusPaneOrTrigger);
   const { copiedBadgeVisible, copyTextToClipboard, readTextFromClipboard } = useTerminalClipboard();
+  const hasSelectionHintRef = useRef(false);
+  const handleProgramKeepsSelection = () => {
+    // Once is enough to know it, and not every drag wants to select something.
+    if (hasSelectionHintRef.current) return;
+    hasSelectionHintRef.current = true;
+    onShowToast?.(`Nichts kopiert: Das Programm im Terminal nutzt die Maus selbst. Halte beim Markieren ${FORCE_SELECTION_KEY} gedrückt.`, 'info', 8000);
+  };
 
   // Snippets, Broadcast, Settings Popover, Context Menu, Multiline Paste, Tab Activity
   const [snippets, setSnippets] = useState<CommandSnippet[]>(() => loadSnippets());
@@ -607,6 +615,7 @@ export const TerminalView: React.FC<TerminalViewProps> = ({
     onCommandFinished: handleCommandFinished,
     highlightRules,
     onHighlightTrigger: handleHighlightTrigger,
+    onProgramKeepsSelection: handleProgramKeepsSelection,
     showWorkspace,
     jumpToPrompt,
     copyLastOutput,
