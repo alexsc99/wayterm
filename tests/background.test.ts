@@ -140,11 +140,11 @@ describe('transparency', () => {
 
 describe('window', () => {
   const appearance: WindowAppearance = { mode: 'dark', backgroundColor: '#09090b', headerColor: '#0f0f11', symbolColor: '#a1a1aa', effect: 'none', opacity: 1 };
-  const apply = (changes: Partial<WindowAppearance>, isWindows: boolean) => {
-    const target = {
-      setBackgroundColor: vi.fn(), setOpacity: vi.fn(), setVibrancy: vi.fn(),
-      setBackgroundMaterial: vi.fn(), setTitleBarOverlay: vi.fn(), invalidateShadow: vi.fn(),
-    };
+  const fakeWindow = () => ({
+    setBackgroundColor: vi.fn(), setOpacity: vi.fn(), setVibrancy: vi.fn(),
+    setBackgroundMaterial: vi.fn(), setTitleBarOverlay: vi.fn(), invalidateShadow: vi.fn(),
+  });
+  const apply = (changes: Partial<WindowAppearance>, isWindows: boolean, target = fakeWindow()) => {
     applyWindowAppearance(target, { ...appearance, ...changes }, isWindows, 40);
     return target;
   };
@@ -164,8 +164,17 @@ describe('window', () => {
     expect(blurred.setVibrancy).not.toHaveBeenCalled();
     const whole = apply({ opacity: 0.7 }, true);
     expect(whole.setOpacity).toHaveBeenCalledWith(0.7);
-    expect(whole.setBackgroundMaterial).toHaveBeenCalledWith('none');
+    expect(whole.setBackgroundMaterial).not.toHaveBeenCalled();
     expect(whole.setTitleBarOverlay).toHaveBeenCalledWith({ color: '#0f0f11', symbolColor: '#a1a1aa', height: 39 });
+  });
+
+  it('gets its colour back after the blur on Windows', () => {
+    const target = fakeWindow();
+    apply({ effect: 'blur' }, true, target);
+    apply({}, true, target);
+    expect(target.setBackgroundMaterial.mock.calls).toEqual([['acrylic'], ['none']]);
+    expect(target.setBackgroundColor).toHaveBeenLastCalledWith('#09090b');
+    expect(target.setBackgroundColor.mock.invocationCallOrder[1]).toBeGreaterThan(target.setBackgroundMaterial.mock.invocationCallOrder[1]);
   });
 
   it('ignores what it cannot use', () => {

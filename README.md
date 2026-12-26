@@ -78,7 +78,7 @@ Die App ist nicht notarisiert; auf anderen Macs warnt Gatekeeper beim ersten Sta
 Version in `package.json` und `package-lock.json` erhöhen, den Text des Releases nach `.github/releases/v<Version>.md` schreiben, committen und einen Tag pushen:
 
 ```sh
-git tag v1.13.0 && git push origin v1.13.0
+git tag v1.13.1 && git push origin v1.13.1
 ```
 
 GitHub baut dann beide Versionen auf eigenen Rechnern, prüft sie und legt das Release an (`.github/workflows/release.yml`).

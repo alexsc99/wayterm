@@ -25,6 +25,9 @@ type AppearanceWindow = Pick<
   'setBackgroundColor' | 'setOpacity' | 'setVibrancy' | 'setBackgroundMaterial' | 'setTitleBarOverlay' | 'invalidateShadow'
 >;
 
+/** Windows that have been blurred. The others never get to know the setting. */
+const blurredWindows = new WeakSet<object>();
+
 /** Background, transparency and window buttons. `headerHeight`: of the header, in which Windows draws the buttons. */
 export function applyWindowAppearance(
   target: AppearanceWindow,
@@ -33,10 +36,14 @@ export function applyWindowAppearance(
   headerHeight: number,
 ): void {
   const isSeeThrough = effect !== 'none';
+  if (isWindows && (effect === 'blur' || blurredWindows.has(target))) {
+    blurredWindows.add(target);
+    // Before the colour, which Electron replaces with white here.
+    target.setBackgroundMaterial(effect === 'blur' ? 'acrylic' : 'none');
+  }
   target.setBackgroundColor(isSeeThrough ? TRANSPARENT : backgroundColor);
   target.setOpacity(opacity);
   if (isWindows) {
-    target.setBackgroundMaterial(effect === 'blur' ? 'acrylic' : 'none');
     target.setTitleBarOverlay({ color: isSeeThrough ? TRANSPARENT : headerColor, symbolColor, height: headerHeight - 1 });
   } else {
     target.setVibrancy(effect === 'blur' ? 'under-window' : null);
