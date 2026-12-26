@@ -1,5 +1,5 @@
 import React, { useEffect, useRef } from 'react';
-import { Terminal, type ITheme } from '@xterm/xterm';
+import { Terminal } from '@xterm/xterm';
 import { FitAddon } from '@xterm/addon-fit';
 import { WebglAddon } from '@xterm/addon-webgl';
 import { SearchAddon } from '@xterm/addon-search';
@@ -10,6 +10,7 @@ import type { SSHSession, TerminalSettings } from '../types';
 import { SyntaxHighlighterSession } from '../utils/terminalColors';
 import type { HighlightRule } from '../utils/highlightRules';
 import type { SessionMeta, TerminalBridge, TerminalInstance, TerminalNoticeTone, Workspace } from '../components/terminal/model';
+import type { TerminalLook } from '../utils/background';
 import { SelectionCopy } from '../components/terminal/selectionCopy';
 import { ShellIntegrationTracker, type FinishedCommand } from '../components/terminal/shellIntegration';
 import { createTerminalKeyHandler, type TerminalKeyActions } from './useTerminalShortcuts';
@@ -52,8 +53,8 @@ interface TerminalInstancesOptions extends TerminalKeyActions {
   /** Ids of the sessions currently shown: one in single view, up to two in split view (stable while unchanged). */
   visibleIds: string[];
   settings: TerminalSettings;
-  /** Resolved xterm colour theme (new identity only when colours change). */
-  terminalTheme: ITheme;
+  /** Colours and transparency (new identity only when these change). */
+  terminalLook: TerminalLook;
   /** Focus guards for the refocus effect (values of the triggering render). */
   renamingId: string | null;
   /** Of whichever menu is open. */
@@ -96,7 +97,7 @@ export function useTerminalInstances(options: TerminalInstancesOptions) {
     isCovered,
     visibleIds,
     settings,
-    terminalTheme,
+    terminalLook,
     renamingId,
     menuAnchor,
     terminalBridgeRef,
@@ -125,8 +126,8 @@ export function useTerminalInstances(options: TerminalInstancesOptions) {
   // One WebGL renderer per visible pane, keyed by session id.
   const webglAddonsRef = useRef<Map<string, WebglAddon>>(new Map());
   // Latest theme for terminals created after a theme change.
-  const terminalThemeRef = useRef<ITheme>(terminalTheme);
-  terminalThemeRef.current = terminalTheme;
+  const terminalLookRef = useRef(terminalLook);
+  terminalLookRef.current = terminalLook;
   const dataListenersRef = useRef<Map<string, () => void>>(new Map());
   // Output received but not yet parsed by xterm, per session (flow control units: bytes for SSH, chars otherwise).
   const unackedOutputRef = useRef<Map<string, number>>(new Map());
@@ -251,7 +252,7 @@ export function useTerminalInstances(options: TerminalInstancesOptions) {
         // Exit-status marks of shell integration.
         overviewRulerWidth: 8,
         ...(session.type === 'local' ? { windowsPty: windowsPty() } : {}),
-        theme: { ...terminalThemeRef.current },
+        ...terminalLookRef.current.options,
         // Links that programs mark as such (OSC 8). xterm itself would open them in a window of the app.
         linkHandler: { activate: openLink },
       });
@@ -606,7 +607,7 @@ export function useTerminalInstances(options: TerminalInstancesOptions) {
   useEffect(() => {
     terminalInstances.current.forEach(({ term }) => {
       try {
-        term.options.theme = { ...terminalTheme };
+        Object.assign(term.options, terminalLook.options);
       } catch {
         // Ignore
       }
@@ -629,5 +630,5 @@ export function useTerminalInstances(options: TerminalInstancesOptions) {
         // Ignore
       }
     });
-  }, [terminalTheme]);
+  }, [terminalLook]);
 }

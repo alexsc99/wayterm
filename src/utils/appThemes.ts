@@ -266,11 +266,10 @@ export function buildThemeVariables(theme: AppTheme, accent: Accent): Record<str
 }
 
 export function applyAppTheme(
-  themeId: string,
+  theme: AppTheme,
   accentId: string,
   root: HTMLElement = document.documentElement,
 ): void {
-  const theme = getAppTheme(themeId);
   const variables = buildThemeVariables(theme, getAccent(accentId));
   for (const name in variables) {
     root.style.setProperty(name, variables[name]);

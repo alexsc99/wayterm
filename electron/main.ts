@@ -23,6 +23,7 @@ import { LocalLoad } from './services/LocalLoad';
 import { BackupService } from './services/BackupService';
 import { DragOutService } from './services/DragOutService';
 import { deployKey } from './services/KeyDeployment';
+import { applyWindowAppearance, parseWindowAppearance } from './windowAppearance';
 
 // The app was called "putty-plus" before the rename to Wayterm. Electron derives the user-data folder,
 // the log folder and the Keychain entry that protects stored passwords ("<name> Safe Storage") from this
@@ -303,7 +304,14 @@ function createWindow() {
     ...(IS_WINDOWS
       ? { titleBarStyle: 'hidden' as const, titleBarOverlay: { color: '#09090b', symbolColor: '#a1a1aa', height: HEADER_HEIGHT - 1 } }
       // Centred in the header (App.tsx), where they are while the sidebar is collapsed.
-      : { titleBarStyle: 'hiddenInset' as const, trafficLightPosition: { x: 12, y: 13 } }),
+      : {
+        titleBarStyle: 'hiddenInset' as const,
+        trafficLightPosition: { x: 12, y: 13 },
+        // Only a window made like this can be seen through later. Until then its background is opaque.
+        transparent: true,
+        // The blur stays while another app is in front.
+        visualEffectState: 'active' as const,
+      }),
     backgroundColor: '#09090b',
     webPreferences: {
       preload: preloadPath,
@@ -656,17 +664,12 @@ function registerIpcHandlers() {
   });
   ipcMain.handle('scrollback:take', (_, id: unknown) => scrollbackStore.take(id));
   // Native window chrome follows the renderer's app theme (traffic lights, resize background).
-  ipcMain.on('window:setAppearance', (event, appearance: Record<string, unknown> | undefined) => {
-    const { mode, backgroundColor, headerColor, symbolColor } = appearance ?? {};
-    const isColor = (value: unknown): value is string => typeof value === 'string' && /^#[0-9a-f]{6}$/i.test(value);
-    if (mode !== 'dark' && mode !== 'light') return;
-    if (!isColor(backgroundColor)) return;
-    nativeTheme.themeSource = mode;
+  ipcMain.on('window:setAppearance', (event, raw: unknown) => {
+    const appearance = parseWindowAppearance(raw);
+    if (!appearance) return;
+    nativeTheme.themeSource = appearance.mode;
     const target = BrowserWindow.fromWebContents(event.sender);
-    target?.setBackgroundColor(backgroundColor);
-    if (IS_WINDOWS && isColor(headerColor) && isColor(symbolColor)) {
-      target?.setTitleBarOverlay({ color: headerColor, symbolColor, height: HEADER_HEIGHT - 1 });
-    }
+    if (target) applyWindowAppearance(target, appearance, IS_WINDOWS, HEADER_HEIGHT);
   });
   // File Picker Dialogs. Since Electron 43 macOS no longer remembers the last folder and
   // dialogs without defaultPath open in Downloads, so the last used folder is tracked here.

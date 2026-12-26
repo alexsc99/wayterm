@@ -1,6 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import type { SearchAddon } from '@xterm/addon-search';
-import type { ITheme } from '@xterm/xterm';
+import type { TerminalLook } from '../utils/background';
 import '@xterm/xterm/css/xterm.css';
 import { SSHSession, SSHHost, CommandSnippet } from '../types';
 import { extractSnippetVariables, loadSnippets, saveSnippets, type SnippetVariable } from '../utils/snippets';
@@ -74,8 +74,8 @@ interface TerminalViewProps {
   isVisible?: boolean;
   /** A dialog is in front and has the keyboard. */
   isCovered?: boolean;
-  /** Resolved xterm colour theme of the selected appearance. */
-  terminalTheme: ITheme;
+  /** Terminal colours and transparency of the selected appearance. */
+  terminalLook: TerminalLook;
   onOpenAppearance?: () => void;
   /** Brings the terminal view to the front (notification click). */
   onShowTerminal?: () => void;
@@ -109,7 +109,7 @@ export const TerminalView: React.FC<TerminalViewProps> = ({
   terminalBridgeRef,
   isVisible = true,
   isCovered = false,
-  terminalTheme,
+  terminalLook,
   onOpenAppearance,
   onShowTerminal,
   isMonitorOpen,
@@ -579,7 +579,7 @@ export const TerminalView: React.FC<TerminalViewProps> = ({
     isCovered,
     visibleIds,
     settings,
-    terminalTheme,
+    terminalLook,
     renamingId,
     menuAnchor: menuAnchor ?? workspacesMenu.menuAnchor,
     terminalBridgeRef,
@@ -693,7 +693,7 @@ export const TerminalView: React.FC<TerminalViewProps> = ({
   return (
     <div
       ref={rootContainerRef}
-      className="relative h-full min-h-0 min-w-0 flex flex-col bg-zinc-950"
+      className="relative h-full min-h-0 min-w-0 flex flex-col"
       onClick={() => {
         if (isSettingsOpen) setIsSettingsOpen(false);
         if (isSnippetsOpen) setIsSnippetsOpen(false);
@@ -794,7 +794,7 @@ export const TerminalView: React.FC<TerminalViewProps> = ({
         <div
           ref={viewportRef}
           className="flex-1 min-h-0 min-w-0 relative overflow-hidden"
-          style={{ backgroundColor: terminalTheme.background }}
+          style={{ backgroundColor: terminalLook.background }}
         >
           {isSearchOpen && (
             <TerminalSearchOverlay

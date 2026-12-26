@@ -28,6 +28,7 @@ Ob eine Datei unverändert ist, zeigt der Vergleich mit `SHA256SUMS.txt` aus dem
 - **Kopieren beim Markieren:** Markierter Text landet sofort in der Zwischenablage (abschaltbar in den Terminal-Einstellungen). Das gilt auch für Text, den tmux und ähnliche Programme nach dem Markieren mit der Maus selbst kopieren. Fängt ein Programm die Maus ab, ohne zu kopieren, hilft beim Markieren die gedrückte ⌥-Taste, auf Windows Umschalt.
 - **Ausgabe:** Live-Hervorhebung mit eigenen Regeln und Triggern (Mitteilung bei Treffer), Fenstertitel der Shell als Tab-Name, OSC 52 (Programme schreiben jederzeit in die Zwischenablage, optional), korrekte Breite von Emoji/CJK (Unicode 11)
 - **Erscheinungsbild (⌘,):** App-Themes (dunkel und hell) mit wählbarer Akzentfarbe, Terminal-Themes als Vorlagen oder mit frei einstellbaren Farben
+- **Hintergrund:** Eigene Farbe für App und Terminal, die Schriftfarben passen sich an. Mit der Deckkraft unter 100 % scheint durch, was hinter dem Fenster liegt, klar oder als Milchglas; Schrift und Dialoge bleiben deckend. Unter Windows geht das ab Windows 11 (22H2) als Milchglas. Sonst wird dort das ganze Fenster durchsichtig, auch die Schrift.
 - **SSH:** Anmeldung mit Passwort, Schlüssel oder ssh-agent, auch mit zweitem Faktor (Einmalcode oder Bestätigung auf dem Handy), Jump-Host (ProxyJump), Proxy-Befehl (ProxyCommand, z. B. für gcloud, AWS SSM oder cloudflared), Agent-Weiterleitung, Host-Key-Prüfung. Braucht die Anmeldung dich selbst, teilen sich Terminals, Dateimanager und Tunnel eine Verbindung: ein Code genügt für alle.
 - **Tunnel:** Port-Weiterleitungen (`-L`, `-R`, `-D`/SOCKS5) starten mit dem ersten Terminal oder über „Tunnel“ auf der Host-Karte und laufen ohne offenen Tab weiter, bis du sie in der Statusleiste stoppst oder Wayterm beendest. Nach einer Unterbrechung kommen sie von selbst zurück; braucht der Host dich für die Anmeldung, warten sie, bis du dich wieder anmeldest. Einen gestoppten Tunnel startest du über „Tunnel“ auf der Host-Karte wieder.
 - **Stabilität:** Flusskontrolle bei schneller Ausgabe, automatische SSH-Wiederverbindung, Tabs samt Terminal-Inhalt nach dem Neustart wiederherstellen
@@ -77,7 +78,7 @@ Die App ist nicht notarisiert; auf anderen Macs warnt Gatekeeper beim ersten Sta
 Version in `package.json` und `package-lock.json` erhöhen, den Text des Releases nach `.github/releases/v<Version>.md` schreiben, committen und einen Tag pushen:
 
 ```sh
-git tag v1.12.1 && git push origin v1.12.1
+git tag v1.13.0 && git push origin v1.13.0
 ```
 
 GitHub baut dann beide Versionen auf eigenen Rechnern, prüft sie und legt das Release an (`.github/workflows/release.yml`).

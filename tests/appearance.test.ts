@@ -121,6 +121,9 @@ describe('sanitizeAppearance', () => {
       accent: 'rose',
       terminalTheme: 'monokai',
       customTerminalColors: getTerminalPreset('dracula').colors,
+      backgroundColor: '#0a1628',
+      opacity: 70,
+      blur: false,
     };
     expect(sanitizeAppearance(JSON.parse(JSON.stringify(stored)))).toEqual(stored);
   });

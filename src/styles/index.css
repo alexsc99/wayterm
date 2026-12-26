@@ -4,9 +4,7 @@
 
 /* The --c-<palette>-<shade> channel variables are written by applyAppTheme() before the first render. */
 :root {
-  --color-app-bg: rgb(var(--c-zinc-950));
   --color-app-text: rgb(var(--c-zinc-100));
-  --color-surface: rgb(var(--c-zinc-900));
   --color-border: rgb(var(--c-zinc-700));
   --color-accent: rgb(var(--c-blue-300));
   --color-accent-surface: rgb(var(--c-blue-600) / 0.2);
@@ -24,7 +22,6 @@
 @layer base {
   body {
     @apply font-sans antialiased;
-    background: var(--color-app-bg);
     color: var(--color-app-text);
     -webkit-app-region: no-drag;
   }
@@ -35,8 +32,26 @@
   color: var(--color-text-muted);
 }
 
+/* Together these cover the window without overlapping, so that each can be seen through as far as the setting says.
+   Everything on top of them is opaque. */
+.surface-app {
+  background: rgb(var(--c-zinc-950) / var(--surface-alpha, 1));
+}
+
+.surface-chrome {
+  background: rgb(var(--c-zinc-900) / var(--surface-alpha, 1));
+}
+
+.surface-header {
+  background: color-mix(
+    in srgb,
+    rgb(var(--c-zinc-900) / var(--surface-alpha, 1)) 40%,
+    rgb(var(--c-zinc-950) / var(--surface-alpha, 1))
+  );
+}
+
 .app-navigation {
-  background: var(--color-surface);
+  background: rgb(var(--c-zinc-900) / var(--surface-alpha, 1));
   border-color: var(--color-border);
 }
 

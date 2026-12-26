@@ -123,7 +123,7 @@ export const TerminalToolbar: React.FC<TerminalToolbarProps> = ({
 
   return (
     <div
-      className="shrink-0 min-w-0 [container-type:inline-size] flex items-center gap-2 px-2 py-1 bg-zinc-900 border-b border-zinc-800 overflow-x-auto"
+      className="shrink-0 min-w-0 [container-type:inline-size] flex items-center gap-2 px-2 py-1 surface-chrome border-b border-zinc-800 overflow-x-auto"
       onMouseDown={keepTerminalFocus}
     >
       {/* Left: layout switcher */}
