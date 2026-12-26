@@ -1,0 +1,33 @@
+name: Windows-Pruefung
+on: { push: { branches: ['ci/windows-pruefung'] } }
+permissions: { contents: write }
+jobs:
+  pruefung:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with: { node-version: 22, cache: npm }
+      - shell: bash
+        run: |
+          mkdir -p ../out; npm ci > ../out/npm.txt 2>&1 && node node_modules/electron/install.js >> ../out/npm.txt 2>&1 && npm run build > ../out/bau.txt 2>&1
+          npx vitest run tests/windows.test.ts tests/background.test.ts tests/appearance.test.ts tests/appThemes.test.ts > ../out/tests.txt 2>&1 || true
+      - shell: pwsh
+        continue-on-error: true
+        timeout-minutes: 4
+        run: |
+          $ErrorActionPreference = 'Continue'; Start-Transcript ..\out\ablauf.txt
+          try { Set-DisplayResolution -Width 1600 -Height 1000 -Force } catch { "Aufloesung: $_" }
+          Set-ItemProperty HKCU:\Software\Microsoft\Windows\CurrentVersion\Themes\Personalize EnableTransparency 1 -ErrorAction SilentlyContinue
+          (Get-Process | Where-Object MainWindowTitle | Select-Object Name, MainWindowTitle | Out-String) > ..\out\fenster.txt
+          try { (New-Object -ComObject Shell.Application).MinimizeAll() } catch { "Minimieren: $_" }
+          $e = "$pwd\node_modules\electron\dist\electron.exe"
+          Start-Process $e -ArgumentList 'ci\back.cjs'; Start-Sleep 3
+          Start-Process $e -ArgumentList '--inspect=9334','.','--remote-debugging-port=9333'
+          node ci/bg.mjs > ..\out\ergebnis.txt 2>&1
+          Get-Process electron -ErrorAction SilentlyContinue | Stop-Process -Force; exit 0
+      - if: always()
+        shell: bash
+        run: |
+          cd ../out && git init -q -b ergebnis && git add -A && git -c user.name=ci -c user.email=ci@localhost commit -qm Ergebnis
+          git push -qf "https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}" ergebnis:refs/heads/ci/windows-ergebnis
