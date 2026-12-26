@@ -3,6 +3,7 @@ import path from 'path';
 import { RemoteFileItem } from '../../../src/types';
 import { escapeShellPath, execCommand } from './remoteExec';
 import { isPlainFileName } from './remoteNames';
+import { formatMode } from './sftpHelpers';
 
 // Directory listing for SCP/exec-only hosts: parses `ls -la` output.
 
@@ -21,60 +22,95 @@ const MONTH_MAP: Record<string, number> = {
   Dec: 11,
 };
 
-function parseSymbolicPermissionsToOctal(permStr: string): string {
-  if (permStr.length < 10) return '644';
+const DAY_MS = 86_400_000;
+
+/** Type, permissions, size, time and name. The time is a number or the one that `ls` prints without being asked. */
+const LS_LINE =
+  /^([bcdlsp-])([rwxstST-]{9})[+@.]?\s+\d+\s+\S+\s+\S+\s+(\d+)\s+(\d{1,12}|[A-Z][a-z]{2}\s+\d+\s+(?:\d{1,2}:\d{2}|\d{4})) (.+)$/;
+
+/** `rwxr-s---` as `2750`: the letters of setuid, setgid and sticky stand where execute is, as capitals without it. */
+function parsePermissions(letters: string): string {
   let mode = 0;
-  const chars = permStr.slice(1, 10);
-  if (chars[0] === 'r') mode |= 0o400;
-  if (chars[1] === 'w') mode |= 0o200;
-  if (chars[2] === 'x' || chars[2] === 's') mode |= 0o100;
-  if (chars[3] === 'r') mode |= 0o040;
-  if (chars[4] === 'w') mode |= 0o020;
-  if (chars[5] === 'x' || chars[5] === 's') mode |= 0o010;
-  if (chars[6] === 'r') mode |= 0o004;
-  if (chars[7] === 'w') mode |= 0o002;
-  if (chars[8] === 'x' || chars[8] === 't') mode |= 0o001;
-  return mode.toString(8);
+  for (const [index, letter] of [...letters].entries()) {
+    if (letter !== '-' && letter !== 'S' && letter !== 'T') mode |= 0o400 >> index;
+    if (/[st]/i.test(letter)) mode |= [0o4000, 0o2000, 0o1000][Math.floor(index / 3)];
+  }
+  return formatMode(mode);
 }
 
-function parseLsTimestamp(dateToken: string): number {
-  if (/^\d+$/.test(dateToken.trim())) {
-    return parseInt(dateToken.trim(), 10) * 1000;
-  }
-  const parts = dateToken.trim().split(/\s+/);
-  if (parts.length === 3) {
-    const month = MONTH_MAP[parts[0]];
-    const day = parseInt(parts[1], 10);
-    const third = parts[2];
-    if (month !== undefined && !Number.isNaN(day)) {
-      const now = new Date();
-      if (third.includes(':')) {
-        const [hh, mm] = third.split(':').map((n) => parseInt(n, 10));
-        const candidate = new Date(now.getFullYear(), month, day, hh || 0, mm || 0, 0);
-        if (candidate.getTime() - now.getTime() > 86400000 * 2) {
-          candidate.setFullYear(now.getFullYear() - 1);
-        }
-        return candidate.getTime();
-      }
-      const year = parseInt(third, 10);
-      if (!Number.isNaN(year)) {
-        return new Date(year, month, day, 0, 0, 0).getTime();
-      }
+/** Seconds since 1970, or `Jan  2 10:30` and `Jan  2  2024` in UTC. */
+function parseTimestamp(date: string): number {
+  if (/^\d+$/.test(date)) return parseInt(date, 10) * 1000;
+  const [monthName, day, yearOrTime] = date.split(/\s+/);
+  const month = MONTH_MAP[monthName] ?? 0;
+  if (!yearOrTime.includes(':')) return Date.UTC(parseInt(yearOrTime, 10), month, parseInt(day, 10));
+  const [hours, minutes] = yearOrTime.split(':').map((part) => parseInt(part, 10));
+  const now = new Date();
+  const time = (year: number) => Date.UTC(year, month, parseInt(day, 10), hours, minutes);
+  // There is no year for the last six months. The clock of the server may be ahead.
+  const thisYear = time(now.getUTCFullYear());
+  return thisYear - now.getTime() > 2 * DAY_MS ? time(now.getUTCFullYear() - 1) : thisYear;
+}
+
+interface LsEntry {
+  type: string;
+  /** With the target if it is a link. */
+  name: string;
+  size: number;
+  modifyTime: number;
+  permissions: string;
+}
+
+/** Null for everything that is no entry, e.g. the line with the total size. */
+function parseLine(line: string): LsEntry | null {
+  const match = LS_LINE.exec(line);
+  if (!match) return null;
+  const [, type, letters, size, date, name] = match;
+  return { type, name, size: parseInt(size, 10), modifyTime: parseTimestamp(date), permissions: parsePermissions(letters) };
+}
+
+/** Also what `LS_LINE` does not know, like devices. */
+const ENTRY_START = /^[a-zA-Z-][rwxstST?-]{9}/;
+
+/** A line that is no entry belongs to the name above it, because names can contain line breaks. */
+function parseListing(output: string): LsEntry[] {
+  const entries: LsEntry[] = [];
+  let current: LsEntry | null = null;
+  for (const line of output.replace(/\r?\n$/, '').split(/\r?\n/)) {
+    if (current && !ENTRY_START.test(line)) {
+      current.name += `\n${line}`;
+      continue;
     }
+    current = parseLine(line);
+    if (current) entries.push(current);
   }
-  const parsed = Date.parse(dateToken);
-  return Number.isNaN(parsed) ? Date.now() : parsed;
+  return entries;
+}
+
+/** The slash at the end leads through a link to its folder. Without exact times those of the server are asked for in UTC. */
+const lsCommand = (directory: string, flags: string): string =>
+  `sh -c 'LC_ALL=C; export LC_ALL; if ls -d --time-style=+%s / >/dev/null 2>&1; then ls ${flags} --time-style=+%s "$1"; else TZ=UTC0 ls ${flags} "$1"; fi' sh ${escapeShellPath(directory)}/`;
+
+/** Entries with what the links among them lead to, by name. Broken links are missing. */
+async function listLinkTargets(client: Client, directory: string): Promise<Map<string, LsEntry>> {
+  try {
+    const { stdout } = await execCommand(client, lsCommand(directory, '-laL'), 10000);
+    return new Map(parseListing(stdout).filter(({ type }) => type !== 'l').map((entry) => [entry.name, entry]));
+  } catch {
+    // Then the links are shown as what they are.
+    return new Map();
+  }
 }
 
 export async function listDirectoryViaExec(client: Client, remotePath: string): Promise<RemoteFileItem[]> {
-  const targetPath = (remotePath || '.').trim();
-  const escapedPath = escapeShellPath(targetPath);
+  // Names may end with a space, so an absolute path stays as it is.
+  const targetPath = remotePath.startsWith('/') ? remotePath : remotePath.trim() || '.';
 
   let resolvedBasePath = targetPath;
   if (targetPath === '.' || targetPath === '~' || targetPath.startsWith('~/')) {
     const pwdRes = await execCommand(
       client,
-      `cd ${escapedPath} 2>/dev/null && pwd`,
+      `cd ${escapeShellPath(targetPath)} 2>/dev/null && pwd`,
       10000
     );
     const resolvedLine = pwdRes.stdout.trim().split(/\r?\n/)[0];
@@ -83,91 +119,34 @@ export async function listDirectoryViaExec(client: Client, remotePath: string): 
     }
   }
 
-  const lsCmd = `LC_ALL=C ls -la --time-style=+%s ${escapedPath} 2>/dev/null || LC_ALL=C ls -la ${escapedPath}`;
-  const res = await execCommand(client, lsCmd, 20000);
-  if (res.code !== 0 && !res.stdout.trim()) {
+  const res = await execCommand(client, lsCommand(targetPath, '-la'), 20000);
+  const entries = parseListing(res.stdout);
+  // Even an empty folder has `.` and `..`.
+  if (entries.length === 0 && (res.code !== 0 || res.stderr.trim())) {
     throw new Error(res.stderr.trim() || `Verzeichnis konnte nicht gelesen werden: ${targetPath}`);
   }
 
-  const lines = res.stdout.split(/\r?\n/);
-  const items: RemoteFileItem[] = [];
-  const symlinkIndices: number[] = [];
-
-  const epochRegex = /^([bcdlsp-][rwxstST-]{9}[+@.]?)\s+\d+\s+\S+\s+\S+\s+(\d+)\s+(\d{1,12})\s+(.+)$/;
-  const stdRegex =
-    /^([bcdlsp-][rwxstST-]{9}[+@.]?)\s+\d+\s+\S+\s+\S+\s+(\d+)\s+([A-Z][a-z]{2}\s+\d+\s+(?:\d{1,2}:\d{2}|\d{4}))\s+(.+)$/;
-
-  for (const rawLine of lines) {
-    const line = rawLine.trimEnd();
-    if (!line || line.startsWith('total ')) continue;
-
-    let permStr = '';
-    let sizeStr = '0';
-    let dateStr = '';
-    let rawName = '';
-
-    const epochMatch = epochRegex.exec(line);
-    if (epochMatch) {
-      [, permStr, sizeStr, dateStr, rawName] = epochMatch;
-    } else {
-      const stdMatch = stdRegex.exec(line);
-      if (!stdMatch) continue;
-      [, permStr, sizeStr, dateStr, rawName] = stdMatch;
-    }
-
-    const typeChar = permStr[0];
-    const isSymlink = typeChar === 'l';
-    let isDirectory = typeChar === 'd';
-
-    let name = rawName;
-    if (isSymlink) {
-      const arrowIdx = rawName.indexOf(' -> ');
-      if (arrowIdx !== -1) {
-        name = rawName.slice(0, arrowIdx);
-      }
-    }
-
-    if (!isPlainFileName(name)) {
-      continue;
-    }
-
-    const cleanPath =
-      resolvedBasePath === '.'
-        ? name
-        : path.posix.join(resolvedBasePath, name);
-
-    const itemIndex = items.length;
-    items.push({
+  const targets = entries.some(({ type }) => type === 'l') ? await listLinkTargets(client, targetPath) : new Map<string, LsEntry>();
+  const names = new Set<string>();
+  const items = entries.flatMap(({ type, name: shownName, ...entry }): RemoteFileItem[] => {
+    const isSymlink = type === 'l';
+    const name = isSymlink ? shownName.split(' -> ')[0] : shownName;
+    // The rest of a name can look like an entry. Twice the same path would mix up the list of the file manager.
+    if (!isPlainFileName(name) || names.has(name)) return [];
+    names.add(name);
+    const target = isSymlink ? targets.get(name) : undefined;
+    const isDirectory = (target?.type ?? type) === 'd';
+    return [{
       name,
-      path: cleanPath,
+      path: resolvedBasePath === '.' ? name : path.posix.join(resolvedBasePath, name),
       isDirectory,
       isSymlink,
-      size: parseInt(sizeStr, 10) || 0,
-      modifyTime: parseLsTimestamp(dateStr),
-      permissions: parseSymbolicPermissionsToOctal(permStr),
-    });
-
-    if (isSymlink) {
-      symlinkIndices.push(itemIndex);
-    }
-  }
-
-  if (symlinkIndices.length > 0) {
-    const checks = symlinkIndices
-      .map((idx) => `[ -d ${escapeShellPath(items[idx].path)} ] && echo 1 || echo 0`)
-      .join('; ');
-    try {
-      const symRes = await execCommand(client, checks, 10000);
-      const results = symRes.stdout.trim().split(/\r?\n/);
-      for (let i = 0; i < symlinkIndices.length; i++) {
-        if (results[i]?.trim() === '1') {
-          items[symlinkIndices[i]].isDirectory = true;
-        }
-      }
-    } catch {
-      // Keep default isDirectory = false on symlink check failure
-    }
-  }
+      size: target && !isDirectory ? target.size : entry.size,
+      modifyTime: entry.modifyTime,
+      // Those of the link itself have no effect, and nobody can change them.
+      permissions: target?.permissions ?? entry.permissions,
+    }];
+  });
 
   items.sort((a, b) => {
     if (a.isDirectory === b.isDirectory) {

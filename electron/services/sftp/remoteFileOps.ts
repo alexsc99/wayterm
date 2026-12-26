@@ -7,6 +7,7 @@ import { listDirectoryViaExec } from './execListing';
 import { isPlainFileName } from './remoteNames';
 import {
   deleteDirectoryRecursiveSFTP,
+  formatMode,
   normalizeSftpRemotePath,
   realpathWithTimeout,
   statWithTimeout,
@@ -26,10 +27,9 @@ function cleanAbsolutePath(absPath: string): string {
  * input unchanged when the server cannot resolve it, leaving the error to the listing.
  */
 export async function resolveDirectoryPath(entry: PoolEntry, remotePath: string): Promise<string> {
-  const target = (remotePath || '.').trim() || '.';
-  if (target.startsWith('/')) {
-    return cleanAbsolutePath(target);
-  }
+  // Names may end with a space, and without it the path is another folder.
+  if (remotePath.startsWith('/')) return cleanAbsolutePath(remotePath);
+  const target = remotePath.trim() || '.';
 
   if (entry.mode === 'scp' || !entry.sftp) {
     const res = await execCommand(entry.client, `cd ${escapeShellPath(target)} 2>/dev/null && pwd`, 10000);
@@ -72,10 +72,12 @@ export async function listDirectory(entry: PoolEntry, remotePath: string): Promi
           ? item.filename
           : path.posix.join(basePath, item.filename);
 
-      let size = item.attrs.size;
+      let { size, mode } = item.attrs;
       if (isSymlink) {
         const targetStats = await statWithTimeout(sftp, cleanPath, 2500);
         if (targetStats) {
+          // Those of the link itself have no effect, and nobody can change them.
+          mode = targetStats.mode;
           isDirectory = (targetStats.mode & 0o170000) === 0o040000;
           if (!isDirectory && typeof targetStats.size === 'number') {
             size = targetStats.size;
@@ -89,8 +91,9 @@ export async function listDirectory(entry: PoolEntry, remotePath: string): Promi
         isDirectory,
         isSymlink,
         size,
-        modifyTime: item.attrs.mtime * 1000,
-        permissions: (item.attrs.mode & 0o777).toString(8),
+        // Not every server knows it, and NaN would mix up a sorted list.
+        modifyTime: (item.attrs.mtime ?? 0) * 1000,
+        permissions: formatMode(mode),
       };
     })
   );
@@ -140,14 +143,18 @@ export async function pathKind(entry: PoolEntry, remotePath: string): Promise<Pa
  */
 export async function findExistingNames(entry: PoolEntry, directory: string, names: string[]): Promise<string[]> {
   if (entry.mode === 'scp' || !entry.sftp) {
+    const isOneLine = (name: string): boolean => !name.includes('\n');
     // One command for all of them: every command needs a channel, and servers limit those.
     const answer = await execConfirmed(
       entry.client,
       scriptFor(directory, 'cd "$1" && while IFS= read -r name; do if [ -e "$name" ]; then printf "%s\\n" "$name"; fi; done'),
       `Der Server hat nicht geantwortet, was es in diesem Ordner schon gibt: ${directory}`,
-      Buffer.from(names.map((name) => `${name}\n`).join(''))
+      Buffer.from(names.filter(isOneLine).map((name) => `${name}\n`).join(''))
     );
     const existing = new Set(answer.toString('utf8').split('\n'));
+    for (const name of names) {
+      if (!isOneLine(name) && (await pathKind(entry, path.posix.join(directory, name)))) existing.add(name);
+    }
     return names.filter((name) => existing.has(name));
   }
 
@@ -163,19 +170,21 @@ export async function listNames(entry: PoolEntry, directory: string): Promise<st
     scriptFor(directory, 'cd "$1" && for name in * .*; do if [ -e "$name" ] || [ -L "$name" ]; then printf "%s\\n" "$name"; fi; done'),
     `Der Server hat nicht geantwortet, was es in diesem Ordner gibt: ${directory}`
   );
-  // A download leaves out spaces at both ends as well.
-  return answer.toString('utf8').split('\n').map((name) => name.trim()).filter(isPlainFileName);
+  return answer.toString('utf8').split('\n').filter(isPlainFileName);
 }
+
+/** For commands that would take what is there for their own work, or replace it. */
+const refuseTaken = (answer: Buffer): void => {
+  if (answer.toString('utf8').trim() === 'taken') throw new Error('Diesen Namen gibt es auf dem Server schon.');
+};
 
 export async function createDirectory(entry: PoolEntry, remotePath: string): Promise<void> {
   if (entry.mode === 'scp' || !entry.sftp) {
-    const res = await execCommand(
+    refuseTaken(await execConfirmed(
       entry.client,
-      `mkdir -p ${escapeShellPath(remotePath)}`
-    );
-    if (res.code !== 0) {
-      throw new Error(res.stderr.trim() || `Ordner konnte nicht erstellt werden: ${remotePath}`);
-    }
+      scriptFor(remotePath, 'if [ -e "$1" ] || [ -L "$1" ]; then echo taken; else mkdir -p "$1"; fi'),
+      `Ordner konnte nicht erstellt werden: ${remotePath}`
+    ));
     return;
   }
 
@@ -287,15 +296,13 @@ export async function deleteDirectory(entry: PoolEntry, remotePath: string): Pro
 
 export async function renameFile(entry: PoolEntry, oldPath: string, newPath: string): Promise<void> {
   if (entry.mode === 'scp' || !entry.sftp) {
-    const res = await execCommand(
+    // Like SFTP, which never replaces anything. `-ef`: only upper and lower case differ, and the disk ignores that.
+    const script = 'if { [ -e "$2" ] || [ -L "$2" ]; } && ! [ "$1" -ef "$2" ]; then echo taken; else mv -f "$1" "$2"; fi';
+    refuseTaken(await execConfirmed(
       entry.client,
-      `mv -f ${escapeShellPath(oldPath)} ${escapeShellPath(newPath)}`
-    );
-    if (res.code !== 0) {
-      throw new Error(
-        res.stderr.trim() || `Umbenennen fehlgeschlagen: ${oldPath} -> ${newPath}`
-      );
-    }
+      `${scriptFor(oldPath, script)} ${escapeShellPath(newPath)}`,
+      `Umbenennen fehlgeschlagen: ${oldPath} -> ${newPath}`
+    ));
     return;
   }
 

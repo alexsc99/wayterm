@@ -16,9 +16,11 @@ import {
   Grid2x2,
   Rows2,
   SquareTerminal,
+  Gauge,
   type LucideIcon,
 } from 'lucide-react';
 import type { SSHHost, SSHSession, SerialConfig } from '../../types';
+import { keepTerminalFocus } from './keepFocus';
 import { paneCount, type SplitLayout } from './model';
 
 const getSerialBadgeText = (config?: SerialConfig) => {
@@ -42,6 +44,9 @@ const NEUTRAL_BUTTON = 'p-1.5 text-xs text-zinc-400 hover:text-zinc-200 hover:bg
 const TOGGLE_BUTTON = 'text-xs rounded-lg transition-colors flex items-center gap-1 border cursor-pointer';
 const TOGGLE_OFF = 'text-zinc-400 hover:text-zinc-200 border-transparent hover:bg-zinc-800';
 const TOGGLE_ON_ACCENT = 'bg-blue-600/20 text-blue-400 border-blue-500/40';
+/** Labels, as long as the bar itself has room for them: next to the open sidebar it is much narrower than the window. */
+const LABEL = 'hidden [@container(min-width:60rem)]:inline text-[11px]';
+const LABEL_IF_WIDE = 'hidden [@container(min-width:62rem)]:inline text-[11px]';
 
 interface TerminalToolbarProps {
   layout: SplitLayout;
@@ -74,6 +79,8 @@ interface TerminalToolbarProps {
   isSettingsOpen: boolean;
   onToggleSettings: () => void;
   onOpenAppearance?: () => void;
+  isMonitorOpen: boolean;
+  onToggleMonitor: () => void;
 }
 
 /** Layout switcher, context actions for the active session and appearance/settings access. */
@@ -106,13 +113,18 @@ export const TerminalToolbar: React.FC<TerminalToolbarProps> = ({
   isSettingsOpen,
   onToggleSettings,
   onOpenAppearance,
+  isMonitorOpen,
+  onToggleMonitor,
 }) => {
   const syntaxTitle = syntaxHighlighting
     ? 'Live-Syntaxhervorhebung aktiv (Klicken zum Ausschalten)'
     : 'Live-Syntaxhervorhebung einschalten';
 
   return (
-    <div className="shrink-0 min-w-0 flex items-center gap-2 px-2 py-1 bg-zinc-900 border-b border-zinc-800 overflow-x-auto">
+    <div
+      className="shrink-0 min-w-0 [container-type:inline-size] flex items-center gap-2 px-2 py-1 bg-zinc-900 border-b border-zinc-800 overflow-x-auto"
+      onMouseDown={keepTerminalFocus}
+    >
       {/* Left: layout switcher */}
       <div role="group" aria-label="Terminal-Layout" className="shrink-0 flex items-center gap-0.5 rounded-lg border border-zinc-800 p-0.5">
         {LAYOUT_OPTIONS.map(({ value, label, Icon }) => (
@@ -134,7 +146,7 @@ export const TerminalToolbar: React.FC<TerminalToolbarProps> = ({
 
       {/* Middle: context actions of the active session */}
       {activeSession && (
-        <div className="flex items-center gap-1.5 shrink-0 pl-2 border-l border-zinc-800">
+        <div className="flex items-center gap-1 [@container(min-width:60rem)]:gap-1.5 shrink-0 pl-2 border-l border-zinc-800">
           {activeSession.type === 'ssh' && activeSession.host && onOpenSFTPForHost && (
             <button
               type="button"
@@ -143,6 +155,20 @@ export const TerminalToolbar: React.FC<TerminalToolbarProps> = ({
               title={sftpPath ? `SFTP Dateimanager in ${sftpPath} öffnen` : 'SFTP Dateimanager für diesen Host öffnen'}
             >
               <span>⇄ SFTP</span>
+            </button>
+          )}
+
+          {activeSession.type === 'ssh' && (
+            <button
+              type="button"
+              onClick={onToggleMonitor}
+              aria-pressed={isMonitorOpen}
+              aria-label="Server-Überblick"
+              title="Server-Überblick: Auslastung, Festplatten, Prozesse und Container"
+              className={`px-2 py-1 ${TOGGLE_BUTTON} ${isMonitorOpen ? TOGGLE_ON_ACCENT : TOGGLE_OFF}`}
+            >
+              <Gauge className="w-3.5 h-3.5" />
+              <span className={LABEL}>Überblick</span>
             </button>
           )}
 
@@ -184,7 +210,7 @@ export const TerminalToolbar: React.FC<TerminalToolbarProps> = ({
             }`}
           >
             <Highlighter className="w-3.5 h-3.5" />
-            <span className="hidden lg:inline text-[11px]">Hervorhebung</span>
+            <span className={LABEL}>Hervorhebung</span>
           </button>
 
           {/* Clear screen */}
@@ -196,7 +222,7 @@ export const TerminalToolbar: React.FC<TerminalToolbarProps> = ({
             className={NEUTRAL_BUTTON}
           >
             <Trash2 className="w-3.5 h-3.5" />
-            <span className="hidden xl:inline text-[11px]">Clear</span>
+            <span className={LABEL_IF_WIDE}>Clear</span>
           </button>
 
           {/* Font zoom controls */}
@@ -239,7 +265,7 @@ export const TerminalToolbar: React.FC<TerminalToolbarProps> = ({
             className={`p-1.5 ${TOGGLE_BUTTON} ${isSearchOpen ? TOGGLE_ON_ACCENT : TOGGLE_OFF}`}
           >
             <Search className="w-3.5 h-3.5" />
-            <span className="hidden xl:inline text-[11px] text-zinc-400">⌘F</span>
+            <span className={`${LABEL_IF_WIDE} text-zinc-400`}>⌘F</span>
           </button>
 
           {/* Broadcast input to a chosen group of sessions */}
@@ -249,6 +275,7 @@ export const TerminalToolbar: React.FC<TerminalToolbarProps> = ({
               event.stopPropagation();
               onToggleBroadcast();
             }}
+            data-opens-popover
             aria-pressed={isBroadcastOpen || broadcastCount > 0}
             aria-label="Broadcast-Eingabe: Sitzungen wählen, die Eingaben gemeinsam erhalten"
             title={broadcastCount > 0 ? `Broadcast aktiv für ${broadcastCount} Sitzungen` : 'Broadcast-Eingabe: Sitzungen wählen, die Eingaben gemeinsam erhalten'}
@@ -257,7 +284,7 @@ export const TerminalToolbar: React.FC<TerminalToolbarProps> = ({
             }`}
           >
             <Radio className="w-3.5 h-3.5" />
-            <span className="hidden lg:inline text-[11px]">{broadcastCount > 0 ? `Broadcast (${broadcastCount})` : 'Broadcast'}</span>
+            <span className={LABEL}>{broadcastCount > 0 ? `Broadcast (${broadcastCount})` : 'Broadcast'}</span>
           </button>
 
           {/* Command editor */}
@@ -304,6 +331,7 @@ export const TerminalToolbar: React.FC<TerminalToolbarProps> = ({
               e.stopPropagation();
               onToggleSnippets();
             }}
+            data-opens-popover
             aria-pressed={isSnippetsOpen}
             aria-label="Schnellbefehle (Snippets)"
             title="Schnellbefehle (Snippets)"
@@ -334,7 +362,8 @@ export const TerminalToolbar: React.FC<TerminalToolbarProps> = ({
               onClick={onOpenAppearance}
               aria-label="Erscheinungsbild & Themes (⌘,)"
               title="Erscheinungsbild & Themes (⌘,)"
-              className={NEUTRAL_BUTTON}
+              // The header has the same button.
+              className={`${NEUTRAL_BUTTON} [@container(max-width:46rem)]:hidden`}
             >
               <Palette className="w-3.5 h-3.5" />
             </button>
@@ -346,6 +375,7 @@ export const TerminalToolbar: React.FC<TerminalToolbarProps> = ({
                 e.stopPropagation();
                 onToggleSettings();
               }}
+              data-opens-popover
               aria-pressed={isSettingsOpen}
               aria-label="Terminal-Einstellungen"
               title="Terminal-Einstellungen"

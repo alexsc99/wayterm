@@ -5,11 +5,14 @@ import {
   clearCommandHistory,
   loadCommandHistory,
 } from '../../utils/commandHistory';
+import { ProductionBadge } from '../hosts/ProductionBadge';
 
 interface CommandEditorPanelProps {
   targetLabel: string;
   historyKey: string;
   broadcastCount: number;
+  /** A production server gets what is sent, as the target or through the broadcast. */
+  isProduction: boolean;
   onSend: (text: string) => void;
   onClose: () => void;
   focusRequest: number;
@@ -21,6 +24,7 @@ export const CommandEditorPanel: React.FC<CommandEditorPanelProps> = ({
   targetLabel,
   historyKey,
   broadcastCount,
+  isProduction,
   onSend,
   onClose,
   focusRequest,
@@ -136,6 +140,7 @@ export const CommandEditorPanel: React.FC<CommandEditorPanelProps> = ({
         <div className="flex items-center gap-2 min-w-0">
           <SquareTerminal className="w-3.5 h-3.5 text-blue-400 shrink-0" />
           <span className="font-medium text-zinc-300 truncate">Befehlseditor → {targetLabel}</span>
+          {isProduction && <ProductionBadge />}
           {broadcastCount > 1 && (
             <span className="flex items-center gap-1 px-1.5 py-0.5 rounded bg-amber-500/15 text-amber-300 border border-amber-500/30 text-[10px] shrink-0">
               <Radio className="w-3 h-3" />

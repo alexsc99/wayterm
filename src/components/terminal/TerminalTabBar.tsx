@@ -1,10 +1,14 @@
 import React, { useEffect, useRef } from 'react';
-import { Laptop, Server, Cable, X, Plus, ChevronDown, Pencil, RefreshCw, Radio } from 'lucide-react';
-import type { SSHSession } from '../../types';
+import { Laptop, Server, Cable, X, Plus, ChevronDown, Pencil, RefreshCw, Radio, Layers } from 'lucide-react';
+import type { SSHHost, SSHSession } from '../../types';
+import { HOST_COLOR_CLASSES, HOST_COLOR_NAMES } from '../../utils/hostGroups';
+import { ProductionBadge } from '../hosts/ProductionBadge';
 import { describeReconnect, type PaneSessions, type SessionConnectionState } from './model';
 
 interface TerminalTabBarProps {
   sessions: SSHSession[];
+  /** Host of every SSH tab as it is saved now, by session id. */
+  hostsBySession: ReadonlyMap<string, SSHHost>;
   activeSessionId: string | null;
   /** Session per split pane (row-major); null when the view is not split. */
   splitPanes: PaneSessions | null;
@@ -25,11 +29,14 @@ interface TerminalTabBarProps {
   onCloseSession: (id: string) => void;
   isMenuOpen: boolean;
   onMenuButtonClick: (anchor: HTMLElement) => void;
+  isWorkspacesMenuOpen: boolean;
+  onWorkspacesButtonClick: (anchor: HTMLElement) => void;
 }
 
-/** Session tabs with status dot, split-pane badge, inline rename and the "new session" menu button. */
+/** Session tabs with status dot, marks of the host, split-pane badge, inline rename and the menu buttons. */
 export const TerminalTabBar: React.FC<TerminalTabBarProps> = ({
   sessions,
+  hostsBySession,
   activeSessionId,
   splitPanes,
   broadcastIds,
@@ -48,22 +55,31 @@ export const TerminalTabBar: React.FC<TerminalTabBarProps> = ({
   onCloseSession,
   isMenuOpen,
   onMenuButtonClick,
+  isWorkspacesMenuOpen,
+  onWorkspacesButtonClick,
 }) => {
   const activeTabRef = useRef<HTMLDivElement | null>(null);
 
-  // Keep the active tab reachable when the tab strip overflows.
+  const stripRef = useRef<HTMLDivElement | null>(null);
+
+  // Keep the active tab reachable when the tab strip overflows, also after the window has become narrower.
   useEffect(() => {
-    activeTabRef.current?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+    const showActiveTab = () => activeTabRef.current?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+    showActiveTab();
+    const observer = new ResizeObserver(showActiveTab);
+    if (stripRef.current) observer.observe(stripRef.current);
+    return () => observer.disconnect();
   }, [activeSessionId]);
 
   return (
     <div className="h-11 shrink-0 min-w-0 bg-zinc-900 border-b border-zinc-800 flex items-center px-2 gap-2">
-      <div role="tablist" aria-label="Terminal-Sitzungen" className="flex items-center gap-1 overflow-x-auto min-w-0 flex-1">
+      <div ref={stripRef} role="tablist" aria-label="Terminal-Sitzungen" className="flex items-center gap-1 overflow-x-auto min-w-0 flex-1">
         {sessions.map((session) => {
           const isActive = session.id === activeSessionId;
           const hasBell = !isActive && bellSessionIds.has(session.id);
           const hasActivity = !isActive && activitySessionIds.has(session.id);
           const state = connectionStates[session.id];
+          const host = hostsBySession.get(session.id);
           const paneIndex = splitPanes ? splitPanes.indexOf(session.id) : -1;
           const tabTone = isActive
             ? 'bg-zinc-950 border-zinc-700 text-blue-400 shadow-[inset_0_-2px_0_0_rgb(var(--c-blue-500))]'
@@ -83,6 +99,12 @@ export const TerminalTabBar: React.FC<TerminalTabBarProps> = ({
                 onCloseSession(session.id);
               }}
             >
+              {host?.color && (
+                <span
+                  title={`Farbe des Hosts: ${HOST_COLOR_NAMES[host.color]}`}
+                  className={`shrink-0 w-1 h-4 rounded-full ${HOST_COLOR_CLASSES[host.color].dot}`}
+                />
+              )}
               {session.type === 'local' ? <Laptop className="w-3.5 h-3.5" /> : session.type === 'serial' ? <Cable className="w-3.5 h-3.5 text-amber-400" /> : <Server className="w-3.5 h-3.5" />}
               {state?.phase === 'connecting' ? (
                 <span title="Verbinde …" aria-label="Verbinde" className="flex">
@@ -129,13 +151,14 @@ export const TerminalTabBar: React.FC<TerminalTabBarProps> = ({
                   type="button"
                   role="tab"
                   aria-selected={isActive}
-                  aria-label={`Sitzung ${session.title}`}
+                  aria-label={`Sitzung ${session.title}${host?.isProduction ? ' (Produktivserver)' : ''}`}
                   title={`${session.title} · Doppelklick zum Umbenennen`}
                   onClick={() => onSelectSession(session.id)}
                   onDoubleClick={() => onBeginRename(session)}
                   className="max-w-[160px] truncate text-xs py-1 text-left cursor-pointer"
                 >{session.title}</button>
               )}
+              {host?.isProduction && <ProductionBadge />}
               {broadcastIds?.has(session.id) && (
                 <span title="Empfängt Broadcast-Eingaben" aria-label="Broadcast" className="flex">
                   <Radio className="w-3 h-3 text-amber-400" />
@@ -167,6 +190,15 @@ export const TerminalTabBar: React.FC<TerminalTabBarProps> = ({
           );
         })}
       </div>
+      <button
+        type="button"
+        aria-label="Tab-Gruppen"
+        title="Tab-Gruppen: mehrere Tabs auf einmal öffnen"
+        aria-haspopup="menu"
+        aria-expanded={isWorkspacesMenuOpen}
+        onClick={(event) => onWorkspacesButtonClick(event.currentTarget)}
+        className="shrink-0 flex items-center gap-1 p-2 rounded text-zinc-200 hover:bg-zinc-800 cursor-pointer"
+      ><Layers className="w-4 h-4" /><ChevronDown className="w-3 h-3" /></button>
       <button
         type="button"
         aria-label="Neue Sitzung"

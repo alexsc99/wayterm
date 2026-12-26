@@ -9,6 +9,9 @@ import {
   LoginReply,
   TunnelState,
 } from '../src/types';
+import type { BackupApplyOptions, BackupExportOptions } from '../src/types/backup';
+import type { HostCommandRequest } from '../src/types/hostCommand';
+import type { ContainerAction, ContainerEngine } from '../src/types/monitor';
 
 /** Electron puts the name of the channel in front of the message of every error, which is of no use to anybody. */
 const invoke = async (channel: string, ...args: unknown[]): ReturnType<typeof ipcRenderer.invoke> => {
@@ -33,8 +36,14 @@ contextBridge.exposeInMainWorld('electronAPI', {
   getHosts: () => invoke('hosts:get'),
   migrateHosts: (hosts: SSHHost[]) => invoke('hosts:migrate', hosts),
   saveHost: (host: SSHHost) => invoke('hosts:save', host),
+  saveHosts: (hosts: SSHHost[]) => invoke('hosts:saveMany', hosts),
   deleteHost: (id: string) => invoke('hosts:delete', id),
   getSSHConfigHosts: () => invoke('hosts:importSshConfig'),
+
+  // Backup of hosts and settings
+  exportBackup: (options: BackupExportOptions) => invoke('backup:export', options),
+  openBackup: () => invoke('backup:open'),
+  applyBackup: (options: BackupApplyOptions) => invoke('backup:apply', options),
 
   // Keys in ~/.ssh
   listKeys: () => invoke('keys:list'),
@@ -42,6 +51,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
     invoke('keys:generate', options),
   deleteKey: (keyPath: string) => invoke('keys:delete', keyPath),
   openInFinder: (filePath?: string) => invoke('keys:openInFinder', filePath),
+  deployKey: (host: SSHHost, publicKey: string, runId: string) => invoke('keys:deploy', { host, publicKey, runId }),
 
   // Local Terminal (PTY)
   connectLocalTerm: (sessionId: string, cols: number, rows: number, options?: { shellIntegration?: boolean; cwd?: string }) =>
@@ -73,6 +83,18 @@ contextBridge.exposeInMainWorld('electronAPI', {
     subscribe('ssh:closed', callback),
   onSSHHint: (callback: (data: { sessionId: string; text: string }) => void) =>
     subscribe('ssh:hint', callback),
+
+  // Servers without a terminal
+  testLogin: (host: SSHHost, runId: string) => invoke('ssh:testLogin', { host, runId }),
+  runHostCommand: (host: SSHHost, request: HostCommandRequest) => invoke('command:run', { host, request }),
+  cancelHostCommand: (runId: string) => ipcRenderer.send('command:cancel', runId),
+  getServerLoad: (host: SSHHost) => invoke('monitor:load', host),
+  getServerStatus: (host: SSHHost, options: { automatic: boolean }) => invoke('monitor:status', { host, options }),
+  listContainers: (host: SSHHost, options: { automatic: boolean }) => invoke('monitor:containers', { host, options }),
+  getContainerLogs: (host: SSHHost, engine: ContainerEngine, containerId: string, lines: number) =>
+    invoke('monitor:containerLogs', { host, engine, containerId, lines }),
+  runContainerAction: (host: SSHHost, engine: ContainerEngine, containerId: string, action: ContainerAction) =>
+    invoke('monitor:containerAction', { host, engine, containerId, action }),
 
   // Questions of servers during a login
   onLoginDialogs: (callback: (dialogs: LoginDialogState[]) => void) =>
@@ -129,6 +151,8 @@ contextBridge.exposeInMainWorld('electronAPI', {
     invoke('sftp:deleteFile', { host, remotePath }),
   deleteDirSFTP: (host: SSHHost, remotePath: string) =>
     invoke('sftp:deleteDir', { host, remotePath }),
+  chmodSFTP: (host: SSHHost, remotePaths: string[], mode: number, recursive: boolean) =>
+    invoke('sftp:chmod', { host, remotePaths, mode, recursive }),
   renameSFTP: (host: SSHHost, oldPath: string, newPath: string) =>
     invoke('sftp:rename', { host, oldPath, newPath }),
   readFileSFTP: (host: SSHHost, remotePath: string) =>
@@ -151,9 +175,14 @@ contextBridge.exposeInMainWorld('electronAPI', {
   listLocalFiles: (dirPath: string) => invoke('local:list', dirPath),
   findExistingLocal: (directory: string, names: string[]) => invoke('local:findExisting', { directory, names }),
   getPathForFile: (file: File) => webUtils.getPathForFile(file),
+  startFileDrag: (paths: string[]) => ipcRenderer.send('drag:start', paths),
+  onFileDragFailed: (callback: (message: string) => void) => subscribe('drag:failed', callback),
+  prepareFileDrag: (host: SSHHost, remotePaths: string[], transferId: string) =>
+    invoke('drag:prepare', { host, remotePaths, transferId }),
 
   // System
   getSystemInfo: () => invoke('system:info'),
+  getLocalLoad: () => invoke('system:load'),
   setWindowAppearance: (appearance: { mode: 'dark' | 'light'; backgroundColor: string }) =>
     ipcRenderer.send('window:setAppearance', appearance),
   focusWindow: () => ipcRenderer.send('window:focus'),

@@ -105,6 +105,9 @@ describe.each([
     expect(await exists(host, file)).toBe(true);
     expect(await exists(host, path.dirname(file))).toBe(true);
     expect(await exists(host, `${file}.fehlt`)).toBe(false);
+    const names = ['zeile', 'zeile\numbruch', 'ende ', 'umbruch'];
+    for (const name of names.slice(1, 3)) put(`server/${name}`, 'x');
+    expect(await service.findExistingNames(host, path.join(dir, 'server'), names)).toEqual(['zeile\numbruch', 'ende ']);
   });
 });
 

@@ -2,6 +2,7 @@ import React, { useState } from 'react';
 import { Braces, X } from 'lucide-react';
 import { CommandSnippet } from '../types';
 import { SnippetVariable, fillSnippetTemplate } from '../utils/snippets';
+import { handleModalKeys } from './hosts/modalFocus';
 
 interface SnippetVariablesModalProps {
   snippet: CommandSnippet;
@@ -26,22 +27,13 @@ export const SnippetVariablesModal: React.FC<SnippetVariablesModalProps> = ({
     onSubmit(preview);
   };
 
-  const handleKeyDown = (e: React.KeyboardEvent) => {
-    // Keep global terminal shortcuts from firing while typing.
-    e.stopPropagation();
-    if (e.key === 'Escape') {
-      e.preventDefault();
-      onCancel();
-    }
-  };
-
   return (
     <div
       role="dialog"
       aria-modal="true"
       aria-label="Platzhalter ausfüllen"
       className="fixed inset-0 z-50 bg-black/60 backdrop-blur-sm flex items-center justify-center p-4"
-      onKeyDown={handleKeyDown}
+      onKeyDown={(e) => handleModalKeys(e, onCancel)}
     >
       <form
         onSubmit={handleSubmit}
@@ -67,7 +59,7 @@ export const SnippetVariablesModal: React.FC<SnippetVariablesModalProps> = ({
           </button>
         </div>
 
-        <div className="space-y-2 max-h-64 overflow-y-auto pr-0.5">
+        <div className="-mx-1 p-1 space-y-2 max-h-64 overflow-y-auto">
           {variables.map((variable, index) => {
             const inputId = `snippet-var-${variable.name}`;
             return (
@@ -102,7 +94,7 @@ export const SnippetVariablesModal: React.FC<SnippetVariablesModalProps> = ({
             {preview}
           </pre>
           <p className="text-[11px] text-zinc-500">
-            Hinweis: Werte werden unverändert eingesetzt und nicht escaped.
+            Die Werte werden unverändert eingesetzt. Sonderzeichen musst du selbst maskieren.
           </p>
         </div>
 

@@ -29,9 +29,9 @@ export const TerminalSearchOverlay: React.FC<TerminalSearchOverlayProps> = ({
   onToggleWholeWord,
   onClose,
 }) => (
-  <div className="absolute top-3 right-2 z-40 max-w-full overflow-x-auto bg-zinc-900/95 border border-zinc-700 rounded-xl p-2 shadow-2xl flex items-center gap-1.5 text-xs backdrop-blur-sm">
+  <div className="absolute top-3 right-2 z-40 max-w-[calc(100%-1rem)] overflow-x-auto bg-zinc-900/95 border border-zinc-700 rounded-xl p-2 shadow-2xl flex items-center gap-1.5 text-xs backdrop-blur-sm">
     {/* Input field with clear button */}
-    <div className="relative flex items-center">
+    <div className="relative flex items-center w-48 min-w-24">
       <input
         ref={inputRef}
         type="text"
@@ -52,7 +52,7 @@ export const TerminalSearchOverlay: React.FC<TerminalSearchOverlayProps> = ({
           }
         }}
         placeholder="Im Terminal suchen..."
-        className="bg-zinc-950 border border-zinc-700 focus:border-blue-500 rounded-lg px-2.5 py-1 pr-6 text-zinc-100 placeholder-zinc-500 outline-none w-48 text-xs font-mono"
+        className="bg-zinc-950 border border-zinc-700 focus:border-blue-500 rounded-lg px-2.5 py-1 pr-6 text-zinc-100 placeholder-zinc-500 outline-none w-full text-xs font-mono"
       />
       {query && (
         <button

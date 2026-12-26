@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useRef, useMemo } from 'react';
+import React, { useCallback, useState, useEffect, useRef, useMemo } from 'react';
 import {
   Search,
   Server,
@@ -9,11 +9,20 @@ import {
   Cable,
   CornerDownLeft,
   Palette,
+  ListChecks,
+  Gauge,
+  Archive,
+  Layers,
   X,
 } from 'lucide-react';
 import { SSHHost, SSHSession } from '../types';
 import { ActiveTab } from './Navigation';
 import { APP_THEMES } from '../utils/appThemes';
+import { filterHosts } from '../utils/hostFilter';
+import { groupHosts, HOST_COLOR_CLASSES, hostName } from '../utils/hostGroups';
+import { currentHost } from '../utils/hostMarks';
+import { summarizeWorkspace, type SavedWorkspace } from '../utils/savedWorkspaces';
+import { ProductionBadge } from './hosts/ProductionBadge';
 
 export interface CommandPaletteProps {
   isOpen: boolean;
@@ -25,12 +34,20 @@ export interface CommandPaletteProps {
   onSelectTab: (tab: ActiveTab) => void;
   activeSessions: SSHSession[];
   onSelectSession: (sessionId: string) => void;
+  savedWorkspaces: SavedWorkspace[];
+  onOpenSavedWorkspace: (workspace: SavedWorkspace) => void;
+  /** Asks for the name of a new tab group. */
+  onSaveWorkspace: () => void;
+  onToggleMonitor: () => void;
+  onOpenBackup: () => void;
   onOpenAppearance?: () => void;
   appThemeId?: string;
   onSetAppTheme?: (id: string) => void;
 }
 
-type PaletteCategory = 'Aktionen' | 'Themes' | 'Offene Sitzungen' | 'SSH-Server';
+/** In display order: the arrow keys go through the entries in the order of the list. */
+const CATEGORIES = ['Aktionen', 'Tab-Gruppen', 'Themes', 'Offene Sitzungen', 'SSH-Server'] as const;
+type PaletteCategory = (typeof CATEGORIES)[number];
 
 interface PaletteItem {
   id: string;
@@ -38,7 +55,11 @@ interface PaletteItem {
   title: string;
   subtitle?: string;
   icon: React.ComponentType<{ className?: string }>;
+  iconClassName?: string;
   badge?: string;
+  isProduction?: boolean;
+  /** The dialog it opens takes the focus, and gives it back at the end to where it was before the palette. */
+  opensDialog?: boolean;
   action: () => void;
 }
 
@@ -52,6 +73,11 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
   onSelectTab,
   activeSessions,
   onSelectSession,
+  savedWorkspaces,
+  onOpenSavedWorkspace,
+  onSaveWorkspace,
+  onToggleMonitor,
+  onOpenBackup,
   onOpenAppearance,
   appThemeId,
   onSetAppTheme,
@@ -60,18 +86,32 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
   const [selectedIndex, setSelectedIndex] = useState(0);
   const inputRef = useRef<HTMLInputElement>(null);
   const itemRefs = useRef<(HTMLDivElement | null)[]>([]);
+  const formerFocusRef = useRef<Element | null>(null);
 
-  // Focus input and reset query on open
   useEffect(() => {
-    if (isOpen) {
+    if (!isOpen) {
+      // Now and not when it opens: the first letters would follow the former search.
       setQuery('');
-      setSelectedIndex(0);
-      const timer = setTimeout(() => {
-        inputRef.current?.focus();
-      }, 30);
-      return () => clearTimeout(timer);
+      return;
     }
+    formerFocusRef.current = document.activeElement;
+    inputRef.current?.focus();
   }, [isOpen]);
+
+  const restoreFocus = () => {
+    if (formerFocusRef.current instanceof HTMLElement) formerFocusRef.current.focus();
+  };
+
+  /** Closes the palette without a choice. */
+  const dismiss = useCallback(() => {
+    restoreFocus();
+    onClose();
+  }, [onClose]);
+
+  const run = (item: PaletteItem) => {
+    if (item.opensDialog) restoreFocus();
+    item.action();
+  };
 
   // Global Escape key listener
   useEffect(() => {
@@ -79,12 +119,12 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
     const handleGlobalKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
         e.preventDefault();
-        onClose();
+        dismiss();
       }
     };
     window.addEventListener('keydown', handleGlobalKeyDown);
     return () => window.removeEventListener('keydown', handleGlobalKeyDown);
-  }, [isOpen, onClose]);
+  }, [isOpen, dismiss]);
 
   // Build complete list of items
   const allItems = useMemo<PaletteItem[]>(() => {
@@ -139,6 +179,18 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
         },
       },
       {
+        id: 'nav-commands',
+        category: 'Aktionen',
+        title: 'Zu Sammelbefehl wechseln',
+        subtitle: 'Einen Befehl auf mehreren Servern ausführen',
+        icon: ListChecks,
+        badge: 'Navigation',
+        action: () => {
+          onSelectTab('commands');
+          onClose();
+        },
+      },
+      {
         id: 'nav-keys',
         category: 'Aktionen',
         title: 'Zu SSH-Keys wechseln',
@@ -177,6 +229,32 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
       },
     ];
 
+    items.push(
+      {
+        id: 'monitor-toggle',
+        category: 'Aktionen',
+        title: 'Server-Überblick ein-/ausblenden',
+        subtitle: 'Auslastung, Festplatten, Prozesse und Container neben dem Terminal',
+        icon: Gauge,
+        action: () => {
+          onToggleMonitor();
+          onClose();
+        },
+      },
+      {
+        id: 'backup-open',
+        category: 'Aktionen',
+        title: 'Sicherung öffnen …',
+        subtitle: 'Hosts und Einstellungen in eine Datei sichern oder übernehmen',
+        icon: Archive,
+        opensDialog: true,
+        action: () => {
+          onOpenBackup();
+          onClose();
+        },
+      }
+    );
+
     // Items are pushed in category display order so keyboard navigation matches the rendered list.
     if (onOpenAppearance) {
       items.push({
@@ -188,6 +266,35 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
         badge: '⌘,',
         action: () => {
           onOpenAppearance();
+          onClose();
+        },
+      });
+    }
+
+    // Tab groups
+    for (const workspace of savedWorkspaces) {
+      items.push({
+        id: `workspace-${workspace.id}`,
+        category: 'Tab-Gruppen',
+        title: `Tab-Gruppe öffnen: ${workspace.name}`,
+        subtitle: summarizeWorkspace(workspace, hosts),
+        icon: Layers,
+        action: () => {
+          onOpenSavedWorkspace(workspace);
+          onClose();
+        },
+      });
+    }
+    if (activeSessions.length > 0) {
+      items.push({
+        id: 'workspace-save',
+        category: 'Tab-Gruppen',
+        title: 'Offene Tabs als Tab-Gruppe speichern …',
+        subtitle: 'Mit Reihenfolge und Aufteilung',
+        icon: Layers,
+        opensDialog: true,
+        action: () => {
+          onSaveWorkspace();
           onClose();
         },
       });
@@ -226,6 +333,7 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
               : 'Lokale Shell',
           icon: session.type === 'serial' ? Cable : Terminal,
           badge: session.connected ? 'Aktiv' : 'Getrennt',
+          isProduction: currentHost(session, hosts)?.isProduction,
           action: () => {
             onSelectSession(session.id);
             onSelectTab('terminal');
@@ -236,22 +344,21 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
     }
 
     // Saved SSH Hosts
-    if (hosts && hosts.length > 0) {
-      hosts.forEach((host) => {
-        items.push({
-          id: `host-${host.id}`,
-          category: 'SSH-Server',
-          title: host.label || host.hostname,
-          subtitle: `${host.username}@${host.hostname}${
-            host.port && host.port !== 22 ? `:${host.port}` : ''
-          }`,
-          icon: Server,
-          badge: `Port ${host.port || 22}`,
-          action: () => {
-            onConnectSSH(host);
-            onClose();
-          },
-        });
+    for (const host of groupHosts(hosts).flatMap((group) => group.hosts)) {
+      const address = `${host.username}@${host.hostname}${host.port && host.port !== 22 ? `:${host.port}` : ''}`;
+      items.push({
+        id: `host-${host.id}`,
+        category: 'SSH-Server',
+        title: hostName(host),
+        subtitle: host.group ? `${host.group} · ${address}` : address,
+        icon: Server,
+        iconClassName: host.color && HOST_COLOR_CLASSES[host.color].text,
+        badge: `Port ${host.port || 22}`,
+        isProduction: host.isProduction,
+        action: () => {
+          onConnectSSH(host);
+          onClose();
+        },
       });
     }
 
@@ -264,6 +371,11 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
     onOpenSerialModal,
     onSelectSession,
     onConnectSSH,
+    savedWorkspaces,
+    onOpenSavedWorkspace,
+    onSaveWorkspace,
+    onToggleMonitor,
+    onOpenBackup,
     onClose,
     onOpenAppearance,
     appThemeId,
@@ -275,17 +387,9 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
     const q = query.trim().toLowerCase();
     if (!q) return allItems;
 
+    const matchingHosts = new Set(filterHosts(hosts, 'all', q).map(({ id }) => `host-${id}`));
     return allItems.filter((item) => {
-      if (item.category === 'SSH-Server') {
-        const hostId = item.id.replace(/^host-/, '');
-        const host = hosts.find((h) => h.id === hostId);
-        if (host) {
-          const matchLabel = host.label?.toLowerCase().includes(q) ?? false;
-          const matchHost = host.hostname?.toLowerCase().includes(q) ?? false;
-          const matchUser = host.username?.toLowerCase().includes(q) ?? false;
-          return matchLabel || matchHost || matchUser;
-        }
-      }
+      if (item.category === 'SSH-Server') return matchingHosts.has(item.id);
 
       const matchTitle = item.title.toLowerCase().includes(q);
       const matchSub = item.subtitle?.toLowerCase().includes(q) ?? false;
@@ -293,10 +397,9 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
     });
   }, [allItems, query, hosts]);
 
-  // Reset selectedIndex when filter changes
   useEffect(() => {
     setSelectedIndex(0);
-  }, [query]);
+  }, [query, isOpen]);
 
   // Scroll active item into view
   useEffect(() => {
@@ -323,27 +426,20 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
     } else if (e.key === 'Enter') {
       e.preventDefault();
       if (filteredItems[selectedIndex]) {
-        filteredItems[selectedIndex].action();
+        run(filteredItems[selectedIndex]);
       }
-    } else if (e.key === 'Escape') {
-      e.preventDefault();
-      onClose();
     }
   };
 
   if (!isOpen) return null;
 
-  const categories: PaletteCategory[] = [
-    'Aktionen',
-    'Themes',
-    'Offene Sitzungen',
-    'SSH-Server',
-  ];
-
   return (
     <div
+      role="dialog"
+      aria-modal="true"
+      aria-label="Befehlspalette"
       className="fixed inset-0 z-50 bg-black/60 backdrop-blur-sm flex justify-center px-4"
-      onClick={onClose}
+      onClick={dismiss}
     >
       <div
         className="relative top-20 w-full max-w-xl bg-zinc-900/95 border border-zinc-700/80 rounded-2xl shadow-2xl backdrop-blur-md overflow-hidden flex flex-col max-h-[calc(100vh-8rem)]"
@@ -358,9 +454,9 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
             value={query}
             onChange={(e) => setQuery(e.target.value)}
             onKeyDown={handleKeyDown}
+            aria-label="Befehl oder Host suchen"
             placeholder="Befehl eingeben oder suchen (z. B. Server, Terminal, SFTP)..."
             className="flex-1 bg-transparent text-sm text-zinc-100 placeholder-zinc-500 focus:outline-none"
-            autoFocus
           />
           {query ? (
             <button
@@ -384,7 +480,7 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
               Keine passenden Befehle oder Server gefunden
             </div>
           ) : (
-            categories.map((cat) => {
+            CATEGORIES.map((cat) => {
               const itemsInCat = filteredItems.filter(
                 (item) => item.category === cat
               );
@@ -406,7 +502,7 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
                         ref={(el) => {
                           itemRefs.current[itemIndex] = el;
                         }}
-                        onClick={item.action}
+                        onClick={() => run(item)}
                         onMouseEnter={() => setSelectedIndex(itemIndex)}
                         className={`flex items-center justify-between px-3 py-2 rounded-xl text-sm cursor-pointer transition-colors ${
                           isSelected
@@ -422,7 +518,7 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
                                 : 'bg-zinc-800 text-zinc-400'
                             }`}
                           >
-                            <Icon className="w-4 h-4" />
+                            <Icon className={`w-4 h-4 ${item.iconClassName ?? ''}`} />
                           </div>
                           <div className="truncate">
                             <div className="font-medium truncate">
@@ -437,6 +533,7 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
                         </div>
 
                         <div className="flex items-center gap-2 shrink-0 ml-3">
+                          {item.isProduction && <ProductionBadge />}
                           {item.badge && (
                             <span className="text-[10px] px-1.5 py-0.5 rounded bg-zinc-800/80 border border-zinc-700/60 text-zinc-400 font-mono">
                               {item.badge}

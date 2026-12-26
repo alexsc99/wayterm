@@ -69,13 +69,13 @@ export function reconcileWorkspace(
 
   const added = sessionIds.filter((id) => !previous.ids.has(id));
   if (added.length > 0) {
-    // (2) New session: fill the first empty pane before replacing the focused one.
+    // (2) New session: into the focused pane if that is empty, else into the first empty one before replacing anything.
     const selected = validActive !== null && added.includes(validActive) ? validActive : added[added.length - 1];
     const shownIn = panes.indexOf(selected);
     if (shownIn >= 0) {
       focused = shownIn;
     } else {
-      const empty = panes.indexOf(null);
+      const empty = panes[focused] === null ? focused : panes.indexOf(null);
       if (empty >= 0) focused = empty;
       panes = withPane(panes, focused, selected);
     }

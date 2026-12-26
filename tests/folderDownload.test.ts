@@ -163,6 +163,18 @@ describe('names sent by the server', () => {
     expect(fs.readFileSync(path.join(home, '.zshrc'), 'utf8')).toBe('ORIGINAL\n');
   });
 
+  it.each([
+    { mode: 'SFTP', session: sftpSession, skip: !hasSftpServer },
+    { mode: 'SCP', session: shellSession, skip: false },
+  ])('keep their spaces over $mode, so that no file replaces another one', async ({ session, skip }) => {
+    if (skip) return;
+    const names = ['a', 'a ', ' a', 'Icon\r', 'raum /b'];
+    for (const name of names) write(`ordner/${name}`, `Inhalt von ${name}`);
+    await download(session(dir), path.join(dir, 'ordner'));
+    expect(filesIn(target)).toEqual([...names].sort());
+    for (const name of names) expect(fs.readFileSync(path.join(target, name), 'utf8')).toBe(`Inhalt von ${name}`);
+  });
+
   it('are not offered in the file list', async () => {
     const host = await connect(hostileSftp(['harmlos.txt', '../../.zshrc', '..', '']));
     expect((await service.listDirectory(host, '/srv/ordner')).map((item) => item.name)).toEqual(['harmlos.txt']);

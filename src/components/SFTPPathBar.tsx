@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useLayoutEffect, useRef, useState } from 'react';
 import { PencilLine } from 'lucide-react';
 
 interface SFTPPathBarProps {
@@ -10,6 +10,8 @@ interface SFTPPathBarProps {
   onNavigate: (target: string) => void;
   /** A path was typed and confirmed with Enter (absolute, relative or starting with `~`). */
   onSubmitPath: (input: string) => void;
+  /** Goes on in the list: after Return and Escape the input is gone, and the focus with it. */
+  onLeave: () => void;
 }
 
 /** Breadcrumb of the current directory; a click on the free area turns it into a path input. */
@@ -19,11 +21,25 @@ export const SFTPPathBar: React.FC<SFTPPathBarProps> = ({
   accent,
   onNavigate,
   onSubmitPath,
+  onLeave,
 }) => {
   const [editing, setEditing] = useState(false);
   const [draft, setDraft] = useState('');
 
+  const partsRef = useRef<HTMLDivElement>(null);
+
   const isHome = !path || path === '.';
+
+  // Of a long path the end says where one is. The room for it changes with the window and with what is beside it.
+  useLayoutEffect(() => {
+    const parts = partsRef.current;
+    if (!parts) return;
+    const observer = new ResizeObserver(() => {
+      parts.scrollLeft = parts.scrollWidth;
+    });
+    observer.observe(parts);
+    return () => observer.disconnect();
+  }, [path, editing]);
 
   if (editing) {
     return (
@@ -33,6 +49,7 @@ export const SFTPPathBar: React.FC<SFTPPathBarProps> = ({
           e.preventDefault();
           setEditing(false);
           if (draft.trim()) onSubmitPath(draft);
+          onLeave();
         }}
       >
         <input
@@ -49,6 +66,7 @@ export const SFTPPathBar: React.FC<SFTPPathBarProps> = ({
             if (e.key === 'Escape') {
               e.preventDefault();
               setEditing(false);
+              onLeave();
             }
           }}
           placeholder="Pfad eingeben, z. B. /opt oder ~/logs"
@@ -69,7 +87,7 @@ export const SFTPPathBar: React.FC<SFTPPathBarProps> = ({
       {isHome ? (
         <span className="font-mono text-zinc-400 text-xs shrink-0">./ (Home)</span>
       ) : (
-        <div className="flex items-center gap-0.5 font-mono text-xs overflow-x-auto no-scrollbar py-0.5 min-w-0">
+        <div ref={partsRef} className="flex items-center gap-0.5 font-mono text-xs overflow-x-auto [&::-webkit-scrollbar]:hidden py-0.5 min-w-0">
           <button
             type="button"
             onClick={() => onNavigate(isAbsolute ? '/' : '.')}

@@ -121,7 +121,8 @@ export class LoginKeys {
 
     // The key of a password host is only an extra; if the file is gone, another key of the agent may fit.
     const isMissing = fileKey.code === 'ENOENT';
-    if (host.authType !== 'key' || (isMissing && (agentKeys.length > 0 || host.password))) return undefined;
+    const hasOtherWay = !host.onlyOwnKey && (agentKeys.length > 0 || Boolean(host.password));
+    if (host.authType !== 'key' || (isMissing && hasOtherWay)) return undefined;
     if (isMissing) throw new Error(`Die Schlüsseldatei ${keyPath} ${KEY_FILE_MISSING}`);
     if (LOCKED_KEY_ERROR.test(fileKey.message)) throw new Error(PASSPHRASE_NEEDED);
     throw new Error(`Der Schlüssel ${keyPath} kann nicht gelesen werden (${fileKey.message}). Wayterm kann ihn nur aus dem ssh-agent nutzen.`);

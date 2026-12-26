@@ -1,10 +1,33 @@
-import React, { useLayoutEffect, useRef, useState } from 'react';
+import React, { useCallback, useLayoutEffect, useRef, useState } from 'react';
 
-/** Popup menu anchored to a trigger element: viewport-clamped position, outside-click/Escape close, initial focus. */
-export function useAnchoredMenu(rootContainerRef: React.RefObject<HTMLDivElement>) {
+/** CSS place of the menu: below the trigger or, if there is more room, above it. */
+export interface MenuPosition {
+  left: number;
+  top?: number;
+  bottom?: number;
+  width: number;
+  maxHeight: number;
+}
+
+const focusTrigger = (trigger: HTMLElement): void => trigger.focus();
+
+/**
+ * Popup menu anchored to a trigger element: viewport-clamped position, outside-click/Escape close, initial focus.
+ * `giveFocusBack` decides where the focus goes when the user leaves the menu.
+ */
+export function useAnchoredMenu(rootContainerRef: React.RefObject<HTMLDivElement>, giveFocusBack = focusTrigger) {
   const [menuAnchor, setMenuAnchor] = useState<HTMLElement | null>(null);
+  const giveFocusBackRef = useRef(giveFocusBack);
+  giveFocusBackRef.current = giveFocusBack;
   const menuRef = useRef<HTMLDivElement>(null);
-  const [menuPosition, setMenuPosition] = useState({ left: 8, top: 8, width: 300, maxHeight: 300 });
+  const [menuPosition, setMenuPosition] = useState<MenuPosition>({ left: 8, top: 8, width: 300, maxHeight: 300 });
+
+  /** Closes the menu without a choice, or before a dialog that will give the focus back to where it was. */
+  const leaveMenu = useCallback(() => {
+    if (!menuAnchor) return;
+    setMenuAnchor(null);
+    giveFocusBackRef.current(menuAnchor);
+  }, [menuAnchor]);
 
   useLayoutEffect(() => {
     if (!menuAnchor) return;
@@ -15,17 +38,16 @@ export function useAnchoredMenu(rootContainerRef: React.RefObject<HTMLDivElement
       const below = Math.max(0, window.innerHeight - rect.bottom - margin - 4);
       const above = Math.max(0, rect.top - margin - 4);
       const opensBelow = below >= Math.min(260, above);
-      const maxHeight = Math.max(0, Math.min(420, opensBelow ? below : above));
-      const contentHeight = Math.min(maxHeight, menuRef.current?.scrollHeight || maxHeight);
       setMenuPosition({
         left: Math.max(margin, Math.min(rect.left, window.innerWidth - width - margin)),
-        top: opensBelow ? rect.bottom + 4 : Math.max(margin, rect.top - 4 - contentHeight),
+        // Fixed at the trigger, whatever a search in the menu does to its height.
+        ...(opensBelow ? { top: rect.bottom + 4 } : { bottom: window.innerHeight - rect.top + 4 }),
         width,
-        maxHeight,
+        maxHeight: Math.min(420, opensBelow ? below : above),
       });
     };
     positionMenu();
-    const frame = requestAnimationFrame(() => menuRef.current?.querySelector<HTMLButtonElement>('button')?.focus());
+    const frame = requestAnimationFrame(() => menuRef.current?.querySelector<HTMLElement>('input, button:enabled')?.focus());
     const closeOutside = (event: PointerEvent) => {
       if (!menuRef.current?.contains(event.target as Node) && !menuAnchor.contains(event.target as Node)) setMenuAnchor(null);
     };
@@ -33,8 +55,7 @@ export function useAnchoredMenu(rootContainerRef: React.RefObject<HTMLDivElement
       if (event.key !== 'Escape') return;
       event.preventDefault();
       event.stopPropagation();
-      setMenuAnchor(null);
-      menuAnchor.focus();
+      leaveMenu();
     };
     document.addEventListener('pointerdown', closeOutside);
     document.addEventListener('keydown', closeOnEscape, true);
@@ -50,7 +71,7 @@ export function useAnchoredMenu(rootContainerRef: React.RefObject<HTMLDivElement
       window.removeEventListener('scroll', positionMenu, true);
       observer?.disconnect();
     };
-  }, [menuAnchor, rootContainerRef]);
+  }, [menuAnchor, leaveMenu, rootContainerRef]);
 
-  return { menuAnchor, setMenuAnchor, menuRef, menuPosition };
+  return { menuAnchor, setMenuAnchor, leaveMenu, menuRef, menuPosition };
 }

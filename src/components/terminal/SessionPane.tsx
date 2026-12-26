@@ -12,6 +12,7 @@ interface SessionPaneProps {
   style: React.CSSProperties;
   /** True when this pane is the focused pane of a split; false in single view. */
   isFocusedPane: boolean;
+  isProduction: boolean;
   header: React.ReactNode;
   connectionState?: SessionConnectionState;
   /** Element xterm opens into; must stay mounted for the session's lifetime. */
@@ -33,6 +34,7 @@ export const SessionPane: React.FC<SessionPaneProps> = ({
   highlightBroadcast,
   style,
   isFocusedPane,
+  isProduction,
   header,
   connectionState,
   surfaceRef,
@@ -47,7 +49,7 @@ export const SessionPane: React.FC<SessionPaneProps> = ({
     data-session-id={session.id}
     data-pane={visible ? pane + 1 : undefined}
     data-focused-pane={isFocusedPane || undefined}
-    aria-label={`Terminal ${session.title}`}
+    aria-label={`Terminal ${session.title}${isProduction ? ' (Produktivserver)' : ''}`}
     className={`absolute min-w-0 min-h-0 flex flex-col overflow-hidden ${
       highlightBroadcast ? 'ring-1 ring-inset ring-amber-500/50' : ''
     }`}
@@ -59,6 +61,7 @@ export const SessionPane: React.FC<SessionPaneProps> = ({
       if ((event.target as HTMLElement).closest('.xterm')) onTerminalFocus();
     }}
   >
+    {isProduction && <div key="production" title="Produktivserver" className="shrink-0 h-[3px] bg-red-600" />}
     {header && <div key="header" className="shrink-0">{header}</div>}
     {!session.connected && visible && (
       <ConnectionBanner

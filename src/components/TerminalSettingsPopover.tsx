@@ -53,7 +53,7 @@ export const TerminalSettingsPopover: React.FC<TerminalSettingsPopoverProps> = (
     <div
       role="dialog"
       aria-label="Terminal-Einstellungen"
-      className="absolute top-12 right-3 z-50 w-80 max-h-[calc(100vh-4rem)] overflow-y-auto bg-zinc-900 border border-zinc-700/80 rounded-xl shadow-2xl p-3.5 text-xs text-zinc-200 space-y-3"
+      className="absolute top-12 right-3 z-50 w-80 max-h-[calc(100%-3.75rem)] overflow-y-auto bg-zinc-900 border border-zinc-700/80 rounded-xl shadow-2xl p-3.5 text-xs text-zinc-200 space-y-3"
       onClick={(e) => e.stopPropagation()}
     >
       <div className="flex items-center justify-between border-b border-zinc-800 pb-2">
@@ -206,6 +206,7 @@ export const TerminalSettingsPopover: React.FC<TerminalSettingsPopoverProps> = (
             className="accent-blue-500"
           />
         </label>
+        <p className="text-[11px] text-zinc-500">Bei Produktivservern wird immer gefragt.</p>
         <label className="flex items-center justify-between cursor-pointer">
           <span className="text-zinc-300">URLs per ⌘+Klick öffnen</span>
           <input
@@ -321,6 +322,16 @@ export const TerminalSettingsPopover: React.FC<TerminalSettingsPopoverProps> = (
             className="accent-blue-500"
           />
         </label>
+        <label className="flex items-center justify-between gap-2 cursor-pointer">
+          <span className="text-zinc-300">Auslastung des Servers in der Statusleiste</span>
+          <input
+            type="checkbox"
+            checked={settings.showServerLoad}
+            onChange={(e) => update('showServerLoad', e.target.checked)}
+            className="accent-blue-500"
+          />
+        </label>
+        <p className="text-[11px] leading-snug text-zinc-500">Wayterm öffnet dafür eine eigene Verbindung zum Server.</p>
         <label className="flex items-center justify-between cursor-pointer">
           <span className="text-zinc-300">Sitzungen protokollieren</span>
           <input

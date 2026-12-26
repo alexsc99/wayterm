@@ -9,7 +9,7 @@ import { Unicode11Addon } from '@xterm/addon-unicode11';
 import type { SSHSession, TerminalSettings } from '../types';
 import { SyntaxHighlighterSession } from '../utils/terminalColors';
 import type { HighlightRule } from '../utils/highlightRules';
-import type { SessionMeta, TerminalBridge, TerminalInstance, TerminalNoticeTone } from '../components/terminal/model';
+import type { SessionMeta, TerminalBridge, TerminalInstance, TerminalNoticeTone, Workspace } from '../components/terminal/model';
 import { ShellIntegrationTracker, type FinishedCommand } from '../components/terminal/shellIntegration';
 import { createTerminalKeyHandler, type TerminalKeyActions } from './useTerminalShortcuts';
 
@@ -53,6 +53,7 @@ interface TerminalInstancesOptions extends TerminalKeyActions {
   terminalTheme: ITheme;
   /** Focus guards for the refocus effect (values of the triggering render). */
   renamingId: string | null;
+  /** Of whichever menu is open. */
   menuAnchor: HTMLElement | null;
   terminalBridgeRef?: React.MutableRefObject<TerminalBridge | null>;
   containerRefs: React.MutableRefObject<Map<string, HTMLDivElement>>;
@@ -75,6 +76,7 @@ interface TerminalInstancesOptions extends TerminalKeyActions {
   onCommandFinished: (sessionId: string, command: FinishedCommand) => void;
   highlightRules: HighlightRule[];
   onHighlightTrigger: (sessionId: string, rule: HighlightRule, match: string) => void;
+  showWorkspace: (workspace: Workspace) => void;
 }
 
 /**
@@ -106,7 +108,6 @@ export function useTerminalInstances(options: TerminalInstancesOptions) {
     sendInputWithBroadcast,
     copyTextToClipboard,
     readTextFromClipboard,
-    pasteWithGuard,
     setContextMenu,
     setBellSessionIds,
     setActivitySessionIds,
@@ -154,6 +155,8 @@ export function useTerminalInstances(options: TerminalInstancesOptions) {
         terminalInstances.current.get(sessionId)?.term.write(`${data}\x1b[0m\r\n`);
       },
       getCwd: (sessionId) => sessionMetaRef.current[sessionId]?.cwd ?? null,
+      getWorkspace: () => latestRef.current.workspaceRef.current,
+      showWorkspace: (workspace) => latestRef.current.showWorkspace(workspace),
     };
     return () => {
       terminalBridgeRef.current = null;
@@ -347,10 +350,17 @@ export function useTerminalInstances(options: TerminalInstancesOptions) {
         term.clearSelection();
         term.focus();
         if (text) {
-          pasteWithGuard(session.id, text);
+          latestRef.current.pasteWithGuard(session.id, text);
         }
       };
       domElement.addEventListener('contextmenu', handleContextMenu);
+      // „Einfügen“ in the menu bar: xterm would take the text without any question.
+      const handleNativePaste = (e: ClipboardEvent) => {
+        e.preventDefault();
+        e.stopPropagation();
+        latestRef.current.pasteWithGuard(session.id, e.clipboardData?.getData('text/plain') ?? '');
+      };
+      domElement.addEventListener('paste', handleNativePaste, true);
 
       uiCleanupsRef.current.set(session.id, () => {
         if (selectionDebounce) {
@@ -363,6 +373,7 @@ export function useTerminalInstances(options: TerminalInstancesOptions) {
         osc52Disposable.dispose();
         shellTracker.dispose();
         domElement.removeEventListener('contextmenu', handleContextMenu);
+        domElement.removeEventListener('paste', handleNativePaste, true);
       });
 
       term.attachCustomKeyEventHandler(createTerminalKeyHandler(term, session.id, latestRef));
@@ -552,7 +563,8 @@ export function useTerminalInstances(options: TerminalInstancesOptions) {
     scheduleFit();
   }, [visibleIds, isVisible, sessions.length]);
 
-  // Re-fit, repaint and refocus the active terminal on session switch, tab visibility change or once it is usable.
+  // Re-fit, repaint and refocus the active terminal on session switch, tab visibility change, after renaming a tab,
+  // when a menu closes or once it is usable.
   // The end of the login dialog and the connection are reported in any order.
   const isActiveUsable = !isCovered && sessions.some((session) => session.id === activeSessionId && session.connected);
   useEffect(() => {
@@ -565,13 +577,14 @@ export function useTerminalInstances(options: TerminalInstancesOptions) {
     try {
       instance.term.refresh(0, instance.term.rows - 1);
       const focused = document.activeElement;
-      if (!renamingId && !menuAnchor && (!focused || focused === document.body || focused.closest('.xterm'))) {
+      const isFocusFree = !isCovered && (!focused || focused === document.body);
+      if (!renamingId && !menuAnchor && (isFocusFree || focused?.closest('.xterm'))) {
         instance.term.focus();
       }
     } catch {
       // Ignore
     }
-  }, [activeSessionId, isVisible, sessions.length, isActiveUsable]);
+  }, [activeSessionId, isVisible, sessions.length, isActiveUsable, renamingId, menuAnchor]);
 
   // Apply persistent Terminal Settings live to all terminal instances
   useEffect(() => {

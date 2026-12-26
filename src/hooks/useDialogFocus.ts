@@ -48,10 +48,10 @@ export function useDialogFocus(question: string | undefined): RefObject<HTMLDivE
       formerFocusRef.current ??= document.activeElement;
       const field = isReplacement ? null : wrapper.querySelector<HTMLElement>('input');
       (field ?? dialog)?.focus();
-      if (field || isReplacement) return;
-      // To try again with Return, but not with the one that was meant for the last answer.
+      if (field) return;
+      // To go on without the mouse, but not with the keys that were meant for the last answer.
       afterTyping(() => {
-        if (document.activeElement === dialog) wrapper.querySelector<HTMLElement>('[type="submit"]:enabled')?.focus();
+        if (document.activeElement === dialog) wrapper.querySelector<HTMLElement>('input, [type="submit"]:enabled')?.focus();
       });
     };
     const focused = document.activeElement;

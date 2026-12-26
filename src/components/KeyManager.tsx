@@ -1,5 +1,9 @@
-import React, { useState } from 'react';
-import { SSHKeyFile } from '../types';
+import React, { useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
+import { SSHHost, SSHKeyFile } from '../types';
+import type { WithCredentials } from '../hooks/useLoginDialogs';
+import { DeployKeyModal } from './DeployKeyModal';
+import { handleModalKeys, useModalFocus } from './hosts/modalFocus';
 import {
   Key,
   Plus,
@@ -13,6 +17,7 @@ import {
   ExternalLink,
   AlertCircle,
   CheckCircle2,
+  Upload,
 } from 'lucide-react';
 interface KeyManagerProps {
   keys: SSHKeyFile[];
@@ -25,6 +30,9 @@ interface KeyManagerProps {
   }) => Promise<void>;
   onDeleteKey: (keyPath: string) => Promise<void>;
   onOpenFinder: (filePath?: string) => void;
+  hosts: SSHHost[];
+  onSaveHost: (host: SSHHost) => Promise<boolean>;
+  withCredentials: WithCredentials;
 }
 
 export const KeyManager: React.FC<KeyManagerProps> = ({
@@ -33,6 +41,9 @@ export const KeyManager: React.FC<KeyManagerProps> = ({
   onGenerateKey,
   onDeleteKey,
   onOpenFinder,
+  hosts,
+  onSaveHost,
+  withCredentials,
 }) => {
   const [isModalOpen, setIsModalOpen] = useState(false);
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
@@ -40,6 +51,9 @@ export const KeyManager: React.FC<KeyManagerProps> = ({
   const [errorBanner, setErrorBanner] = useState<string | null>(null);
   const [statusBanner, setStatusBanner] = useState<string | null>(null);
   const [modalError, setModalError] = useState<string | null>(null);
+  const [deployedKey, setDeployedKey] = useState<SSHKeyFile | null>(null);
+  const statusTimerRef = useRef<ReturnType<typeof setTimeout>>();
+  const modalRef = useModalFocus(isModalOpen);
 
   // Form state
   const [name, setName] = useState('');
@@ -53,6 +67,13 @@ export const KeyManager: React.FC<KeyManagerProps> = ({
     navigator.clipboard.writeText(key.publicKey);
     setCopiedKey(key.path);
     setTimeout(() => setCopiedKey(null), 2000);
+  };
+
+  /** Without `duration` it stays until the user closes it. */
+  const showStatus = (message: string, duration?: number) => {
+    clearTimeout(statusTimerRef.current);
+    setStatusBanner(message);
+    if (duration) statusTimerRef.current = setTimeout(() => setStatusBanner(null), duration);
   };
 
   const openModal = () => {
@@ -83,8 +104,7 @@ export const KeyManager: React.FC<KeyManagerProps> = ({
       setName('');
       setComment('');
       setPassphrase('');
-      setStatusBanner(`Schlüssel "${name.trim()}" erfolgreich erstellt.`);
-      setTimeout(() => setStatusBanner(null), 4000);
+      showStatus(`Schlüssel "${name.trim()}" erfolgreich erstellt.`, 4000);
     } catch (err: unknown) {
       const message = err instanceof Error ? err.message : 'Unbekannter Fehler';
       setModalError(`Fehler beim Erstellen des Schlüssels: ${message}`);
@@ -110,7 +130,7 @@ export const KeyManager: React.FC<KeyManagerProps> = ({
           </p>
         </div>
 
-        <div className="flex items-center gap-2">
+        <div className="shrink-0 ml-4 flex items-center gap-2">
           <button
             onClick={() => onOpenFinder()}
             className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-zinc-700 bg-zinc-900 hover:bg-zinc-800 text-zinc-300 text-xs font-medium transition-colors"
@@ -132,22 +152,22 @@ export const KeyManager: React.FC<KeyManagerProps> = ({
       {/* Status / Error Banners */}
       {statusBanner && (
         <div className="p-3 bg-emerald-500/10 border border-emerald-500/20 rounded-xl text-xs text-emerald-400 flex items-center justify-between">
-          <div className="flex items-center gap-2">
+          <div className="min-w-0 flex items-center gap-2">
             <CheckCircle2 className="w-4 h-4 shrink-0" />
-            <span>{statusBanner}</span>
+            <span className="min-w-0 break-words">{statusBanner}</span>
           </div>
-          <button type="button" onClick={() => setStatusBanner(null)} className="text-emerald-400 hover:text-emerald-300">
+          <button type="button" aria-label="Schließen" onClick={() => setStatusBanner(null)} className="shrink-0 ml-2 text-emerald-400 hover:text-emerald-300">
             <X className="w-3.5 h-3.5" />
           </button>
         </div>
       )}
       {errorBanner && (
         <div className="p-3 bg-red-500/10 border border-red-500/20 rounded-xl text-xs text-red-400 flex items-center justify-between">
-          <div className="flex items-center gap-2">
+          <div className="min-w-0 flex items-center gap-2">
             <AlertCircle className="w-4 h-4 shrink-0" />
-            <span>{errorBanner}</span>
+            <span className="min-w-0 break-words">{errorBanner}</span>
           </div>
-          <button type="button" onClick={() => setErrorBanner(null)} className="text-red-400 hover:text-red-300">
+          <button type="button" aria-label="Schließen" onClick={() => setErrorBanner(null)} className="shrink-0 ml-2 text-red-400 hover:text-red-300">
             <X className="w-3.5 h-3.5" />
           </button>
         </div>
@@ -173,15 +193,15 @@ export const KeyManager: React.FC<KeyManagerProps> = ({
           {keys.map((k) => (
             <div
               key={k.path}
-              className="bg-zinc-900/70 border border-zinc-800/80 rounded-xl p-4 flex items-center justify-between hover:border-zinc-700 transition-colors"
+              className="bg-zinc-900/70 border border-zinc-800/80 rounded-xl p-4 flex flex-wrap items-center justify-between gap-3 hover:border-zinc-700 transition-colors"
             >
-              <div className="flex items-center gap-3.5">
-                <div className="w-9 h-9 rounded-lg bg-blue-500/10 border border-blue-500/20 flex items-center justify-center text-blue-400">
+              <div className="min-w-0 flex-1 basis-80 flex items-center gap-3.5">
+                <div className="w-9 h-9 shrink-0 rounded-lg bg-blue-500/10 border border-blue-500/20 flex items-center justify-center text-blue-400">
                   <Key className="w-4 h-4" />
                 </div>
-                <div>
+                <div className="min-w-0">
                   <div className="flex items-center gap-2">
-                    <span className="font-semibold text-sm text-zinc-100">{k.name}</span>
+                    <span className="truncate font-semibold text-sm text-zinc-100" title={k.name}>{k.name}</span>
                     {k.type?.toLowerCase() === 'ppk' ? (
                       <span className="px-2 py-0.5 rounded text-[10px] font-semibold font-mono bg-purple-500/20 text-purple-300 border border-purple-500/30">
                         PuTTY PPK
@@ -198,20 +218,25 @@ export const KeyManager: React.FC<KeyManagerProps> = ({
                       </span>
                     )}
                   </div>
-                  <div className="text-xs text-zinc-400 mt-0.5 flex items-center gap-2 font-mono">
-                    <span className="text-zinc-500">{k.path}</span>
-                    {k.fingerprint && (
-                      <>
-                        <span className="text-zinc-600">•</span>
-                        <span className="text-zinc-400">{k.fingerprint}</span>
-                      </>
-                    )}
+                  <div className="text-xs mt-0.5 font-mono">
+                    <p className="truncate text-zinc-500" title={k.path}>{k.path}</p>
+                    {k.fingerprint && <p className="truncate text-zinc-400" title={k.fingerprint}>{k.fingerprint}</p>}
                   </div>
                 </div>
               </div>
 
               {/* Actions */}
-              <div className="flex items-center gap-2">
+              <div className="ml-auto shrink-0 flex items-center gap-2">
+                {k.publicKey && (
+                  <button
+                    onClick={() => setDeployedKey(k)}
+                    className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-zinc-700 bg-zinc-800 hover:bg-zinc-700 text-zinc-200 text-xs font-medium transition-colors"
+                    title="Öffentlichen Schlüssel auf einem Server eintragen, damit du dich dort ohne Passwort anmelden kannst"
+                  >
+                    <Upload className="w-3.5 h-3.5 text-blue-400" />
+                    <span>Auf Server bringen …</span>
+                  </button>
+                )}
                 {k.hasPublic && (
                   <button
                     onClick={() => handleCopyPublic(k)}
@@ -246,8 +271,7 @@ export const KeyManager: React.FC<KeyManagerProps> = ({
                         try {
                           await onDeleteKey(k.path);
                           setDeletingKeyPath(null);
-                          setStatusBanner(`Schlüssel "${k.name}" wurde gelöscht.`);
-                          setTimeout(() => setStatusBanner(null), 4000);
+                          showStatus(`Schlüssel "${k.name}" wurde gelöscht.`, 4000);
                         } catch (err: unknown) {
                           const message = err instanceof Error ? err.message : 'Unbekannter Fehler';
                           setErrorBanner(`Fehler beim Löschen des Schlüssels: ${message}`);
@@ -280,16 +304,37 @@ export const KeyManager: React.FC<KeyManagerProps> = ({
         </div>
       )}
 
+      {deployedKey && (
+        <DeployKeyModal
+          sshKey={deployedKey}
+          hosts={hosts}
+          withCredentials={withCredentials}
+          onSaveHost={onSaveHost}
+          onClose={() => setDeployedKey(null)}
+          onLateResult={(message, isError) => (isError ? setErrorBanner(message) : showStatus(message))}
+        />
+      )}
+
       {/* Generate Key Modal */}
-      {isModalOpen && (
-        <div className="fixed inset-0 bg-black/60 backdrop-blur-sm flex items-center justify-center z-50 p-4">
+      {isModalOpen && createPortal(
+        <div
+          ref={modalRef}
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="new-key-title"
+          tabIndex={-1}
+          className="fixed inset-0 bg-black/60 backdrop-blur-sm flex items-center justify-center z-50 p-4 outline-none"
+          onKeyDown={(event) => handleModalKeys(event, () => setIsModalOpen(false))}
+        >
           <div className="bg-zinc-900 border border-zinc-700 rounded-2xl w-full max-w-md shadow-2xl overflow-hidden">
             <div className="px-5 py-4 border-b border-zinc-800 flex items-center justify-between">
-              <h3 className="font-semibold text-sm text-zinc-100 flex items-center gap-2">
+              <h3 id="new-key-title" className="font-semibold text-sm text-zinc-100 flex items-center gap-2">
                 <ShieldCheck className="w-4 h-4 text-blue-400" />
                 Neuen SSH-Schlüssel erzeugen
               </h3>
               <button
+                type="button"
+                aria-label="Schließen"
                 onClick={() => setIsModalOpen(false)}
                 className="p-1 text-zinc-400 hover:text-zinc-200 rounded-md"
               >
@@ -320,6 +365,7 @@ export const KeyManager: React.FC<KeyManagerProps> = ({
                 <input
                   type="text"
                   required
+                  data-initial-focus
                   placeholder="z.B. id_ed25519_hetzner"
                   value={name}
                   onChange={(e) => setName(e.target.value)}
@@ -376,7 +422,7 @@ export const KeyManager: React.FC<KeyManagerProps> = ({
                 </label>
                 <input
                   type="password"
-                  placeholder="Leer lassen für schlüsselfreien Login"
+                  placeholder="Leer lassen für einen Schlüssel ohne Passphrase"
                   value={passphrase}
                   onChange={(e) => setPassphrase(e.target.value)}
                   className="w-full bg-zinc-950 border border-zinc-700 rounded-lg px-3 py-2 text-xs text-zinc-100 focus:outline-none focus:border-blue-500"
@@ -401,7 +447,8 @@ export const KeyManager: React.FC<KeyManagerProps> = ({
               </div>
             </form>
           </div>
-        </div>
+        </div>,
+        document.body
       )}
     </div>
   );

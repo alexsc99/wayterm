@@ -1,8 +1,18 @@
 import { useEffect, useRef, useState } from 'react';
 import type { TerminalSettings } from '../types';
+import { SETTINGS_IMPORTED_EVENT } from '../utils/settingsImport';
 import { loadTerminalSettings, saveTerminalSettings } from '../utils/terminalSettings';
 
 const COLORS_STORAGE_KEY = 'putty_plus_mobaxterm_colors'; // legacy key name, kept so saved preferences survive
+
+function loadSyntaxHighlighting(): boolean {
+  try {
+    const saved = localStorage.getItem(COLORS_STORAGE_KEY);
+    return saved !== null ? saved === 'true' : true;
+  } catch {
+    return true;
+  }
+}
 
 /** Persistent terminal settings and the live syntax highlighting toggle. */
 export function useTerminalPreferences() {
@@ -33,14 +43,7 @@ export function useTerminalPreferences() {
   }, [settings.sessionLogging, settings.sessionLogDirectory]);
 
   // Live syntax highlighting state
-  const [syntaxHighlighting, setSyntaxHighlighting] = useState<boolean>(() => {
-    try {
-      const saved = localStorage.getItem(COLORS_STORAGE_KEY);
-      return saved !== null ? saved === 'true' : true;
-    } catch {
-      return true;
-    }
-  });
+  const [syntaxHighlighting, setSyntaxHighlighting] = useState<boolean>(loadSyntaxHighlighting);
   const syntaxHighlightingRef = useRef<boolean>(syntaxHighlighting);
   syntaxHighlightingRef.current = syntaxHighlighting;
 
@@ -51,6 +54,15 @@ export function useTerminalPreferences() {
       // Ignore storage errors
     }
   }, [syntaxHighlighting]);
+
+  useEffect(() => {
+    const reload = () => {
+      setSettings(loadTerminalSettings());
+      setSyntaxHighlighting(loadSyntaxHighlighting());
+    };
+    window.addEventListener(SETTINGS_IMPORTED_EVENT, reload);
+    return () => window.removeEventListener(SETTINGS_IMPORTED_EVENT, reload);
+  }, []);
 
   return {
     settings,

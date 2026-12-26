@@ -3,8 +3,30 @@ import path from 'path';
 
 // Low-level SFTP subsystem helpers shared by file operations and transfers.
 
+/** Permission bits as they are shown and entered, e.g. `644`, or `2755` with one of the special bits. */
+export const formatMode = (mode: number): string => (mode & 0o7777).toString(8).padStart(3, '0');
+
+/** Runs at most `limit` requests at once; the others wait until it is their turn. */
+export function limitRequests(limit: number): <T>(request: () => Promise<T>) => Promise<T> {
+  let running = 0;
+  const waiting: Array<() => void> = [];
+  return async (request) => {
+    if (running < limit) running++;
+    else await new Promise<void>((resolve) => waiting.push(resolve));
+    try {
+      return await request();
+    } finally {
+      const next = waiting.pop();
+      if (next) next();
+      else running--;
+    }
+  };
+}
+
 /** Resolves `.`, `~` and `~/…` against the SFTP server's home (realpath '.'). */
 export async function normalizeSftpRemotePath(sftp: SFTPWrapper, remotePath: string): Promise<string> {
+  // Comes from a listing or is resolved already. Names may end with a space, and without it the path is another file.
+  if (remotePath?.startsWith('/')) return remotePath;
   const trimmed = (remotePath || '.').trim();
   if (trimmed === '.' || trimmed === '~' || trimmed.startsWith('~/')) {
     const realHome = (await realpathWithTimeout(sftp, '.')) ?? '.';

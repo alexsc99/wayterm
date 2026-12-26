@@ -5,6 +5,10 @@ SSH-, SFTP-, SCP- und Seriell-Terminal für macOS (Apple Silicon), gebaut mit El
 ## Funktionen
 
 - **Terminals:** lokale Shell, SSH und serielle Verbindungen in Tabs, Split-Ansicht mit zwei, drei oder vier Bereichen (⌘D / ⌘⇧D / ⌘⌥G, Bereiche tauschen, Trenner per Doppelklick zurücksetzen), Suche, Befehlspalette (⌘⇧P)
+- **Tab-Gruppen:** offene Tabs samt Aufteilung unter einem Namen speichern und später alle zusammen wieder öffnen
+- **Hosts:** nach Namen sortiert, mit Gruppen, Farben und Favoriten, Startbefehl je Host (z. B. `tmux new -A -s main`). Produktivserver sind überall rot markiert, und mehrzeiliges Einfügen fragt dort immer nach.
+- **Sammelbefehl:** einen Befehl oder ein Snippet auf vielen Servern gleichzeitig ausführen, mit Ergebnis je Host
+- **Server-Überblick:** Auslastung, Festplatten, Prozesse sowie Docker- und Podman-Container (starten, stoppen, Logs) neben dem Terminal. Auf dem Server muss dafür nichts installiert werden. CPU, Arbeitsspeicher und Benutzer stehen auch in der Statusleiste, ohne SSH-Tab die Werte des Macs. Für die Werte eines Servers meldet sich Wayterm dort ein zweites Mal an; das lässt sich in den Terminal-Einstellungen abschalten.
 - **Eingabe:** macOS-Textnavigation (⌘←/⌘→ Zeilenanfang/-ende, ⌘⌫ Zeile löschen, ⌥←/⌥→ Wortsprung), Befehlseditor mit Verlauf pro Host (⌘E, Senden mit ⌘↵), Snippets mit Platzhaltern (`{{name}}`, `{{name:standard}}`), gespeichertes SSH-Passwort senden (⌘⌥P), Broadcast-Eingabe an frei wählbare Sitzungen
 - **Shell-Integration** (OSC 7/133; lokal für zsh, bash und fish automatisch, für SSH-Hosts per Host-Einstellung): Befehlsmarken mit Exit-Status am Rand, zum vorherigen/nächsten Prompt springen (⌘↑/⌘↓), Ausgabe des letzten Befehls kopieren (⌘⇧A), Benachrichtigung, wenn lange Befehle im Hintergrund enden, SFTP und „Duplizieren“ im aktuellen Verzeichnis. Für SSH startet Wayterm die Shell über einen Exec-Kanal mit temporären Startdateien; auf dem Server bleibt nichts zurück, die Begrüßung (MOTD) entfällt dabei.
 - **Ausgabe:** Live-Hervorhebung mit eigenen Regeln und Triggern (Mitteilung bei Treffer), Fenstertitel der Shell als Tab-Name, OSC 52 (Programme schreiben in die Zwischenablage, optional), korrekte Breite von Emoji/CJK (Unicode 11)
@@ -12,9 +16,10 @@ SSH-, SFTP-, SCP- und Seriell-Terminal für macOS (Apple Silicon), gebaut mit El
 - **SSH:** Anmeldung mit Passwort, Schlüssel oder ssh-agent, auch mit zweitem Faktor (Einmalcode oder Bestätigung auf dem Handy), Jump-Host (ProxyJump), Proxy-Befehl (ProxyCommand, z. B. für gcloud, AWS SSM oder cloudflared), Agent-Weiterleitung, Host-Key-Prüfung. Braucht die Anmeldung dich selbst, teilen sich Terminals, Dateimanager und Tunnel eine Verbindung: ein Code genügt für alle.
 - **Tunnel:** Port-Weiterleitungen (`-L`, `-R`, `-D`/SOCKS5) starten mit dem ersten Terminal oder über „Tunnel“ auf der Host-Karte und laufen ohne offenen Tab weiter, bis du sie in der Statusleiste stoppst oder Wayterm beendest. Nach einer Unterbrechung kommen sie von selbst zurück; braucht der Host dich für die Anmeldung, warten sie, bis du dich wieder anmeldest. Einen gestoppten Tunnel startest du über „Tunnel“ auf der Host-Karte wieder.
 - **Stabilität:** Flusskontrolle bei schneller Ausgabe, automatische SSH-Wiederverbindung, Tabs samt Terminal-Inhalt nach dem Neustart wiederherstellen
-- **Dateien:** SFTP-Explorer mit SCP-Fallback, Drag & Drop, Editor für Remote-Dateien, Pfadzeile zum direkten Eintippen des Zielverzeichnisses (lokal und remote, z. B. `/opt` oder `~/logs`)
-- **Schlüssel:** Verwaltung der Schlüssel in `~/.ssh` (OpenSSH und PuTTY-PPK erkennen, Schlüssel erzeugen)
+- **Dateien:** SFTP-Explorer mit SCP-Fallback, Mehrfachauswahl, Sortieren und Filtern, Warteschlange für Übertragungen, Zugriffsrechte ändern, Drag & Drop auch in den Finder, Editor für Remote-Dateien, Pfadzeile zum direkten Eintippen des Zielverzeichnisses (lokal und remote, z. B. `/opt` oder `~/logs`)
+- **Schlüssel:** Verwaltung der Schlüssel in `~/.ssh` (OpenSSH und PuTTY-PPK erkennen, Schlüssel erzeugen, öffentlichen Schlüssel auf einen Server bringen und die Anmeldung damit testen)
 - **Sitzungsprotokoll** in Dateien (optional, Einstellung im Terminal)
+- **Sicherung:** Hosts, Snippets, Tab-Gruppen und Einstellungen als Datei sichern und übernehmen. Passwörter sind nur dabei, wenn du ein Sicherungs-Passwort festlegst, und dann verschlüsselt.
 - Import von Hosts aus `~/.ssh/config`, samt ProxyJump und ProxyCommand
 
 Gespeicherte Passwörter werden mit dem macOS-Schlüsselbund (Electron `safeStorage`) verschlüsselt.

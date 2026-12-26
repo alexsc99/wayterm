@@ -1,6 +1,5 @@
-import { BrowserWindow } from 'electron';
 import { TransferProgressEvent } from '../../../src/types';
-import { ActiveTransferControl } from './types';
+import { ActiveTransferControl, ProgressReceiver } from './types';
 import { TRANSFER_CANCELLED } from '../../../src/utils/transferNotice';
 
 /** Tracks running transfers by id so the renderer can cancel them. */
@@ -66,7 +65,7 @@ export class TransferRegistry {
 }
 
 export function emitProgress(
-  window: BrowserWindow | null | undefined,
+  window: ProgressReceiver | null | undefined,
   payload: TransferProgressEvent
 ): void {
   if (window && !window.isDestroyed()) {

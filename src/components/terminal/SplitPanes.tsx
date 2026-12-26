@@ -1,15 +1,20 @@
 import React, { useRef, useState } from 'react';
 import { Terminal as TermIcon, Plus, ArrowLeftRight, ArrowUpDown, Maximize2 } from 'lucide-react';
 import type { SSHSession } from '../../types';
+import { ProductionBadge } from '../hosts/ProductionBadge';
+import { keepTerminalFocus } from './keepFocus';
 import { paneCount } from './model';
 import type { DividerHandle, Pane, SplitDividerModel, SplitLayout } from './model';
 
+/** In a very narrow pane the name needs the space; the toolbar has the same actions, and the red line marks production. */
+const HIDDEN_IF_NARROW = '[@container(max-width:12rem)]:hidden';
 const HEADER_BUTTON = 'shrink-0 rounded p-1 text-zinc-400 hover:text-zinc-200 hover:bg-zinc-700 transition-colors cursor-pointer';
 
 interface PaneHeaderProps {
   pane: Pane;
   layout: SplitLayout;
   sessionId: string | null;
+  isProduction: boolean;
   isFocused: boolean;
   sessions: SSHSession[];
   onFocusPane: (pane: Pane) => void;
@@ -24,6 +29,7 @@ export const PaneHeader: React.FC<PaneHeaderProps> = ({
   pane,
   layout,
   sessionId,
+  isProduction,
   isFocused,
   sessions,
   onFocusPane,
@@ -36,13 +42,15 @@ export const PaneHeader: React.FC<PaneHeaderProps> = ({
   return (
     <div
       data-pane-header
-      className={`h-8 shrink-0 min-w-0 flex items-center gap-1 px-2 border-b ${isFocused ? 'border-blue-500 bg-blue-950/30' : 'border-zinc-800 bg-zinc-900'}`}
+      className={`h-8 shrink-0 min-w-0 [container-type:inline-size] flex items-center gap-1 px-2 border-b ${isFocused ? 'border-blue-500 bg-blue-950/30' : 'border-zinc-800 bg-zinc-900'}`}
       onPointerDown={() => onFocusPane(pane)}
+      onMouseDown={keepTerminalFocus}
     >
       <span
         aria-hidden="true"
         className={`shrink-0 min-w-4 h-4 px-1 rounded text-[10px] leading-4 font-medium text-center ${isFocused ? 'bg-blue-600 text-white' : 'bg-zinc-800 text-zinc-400'}`}
       >{pane + 1}</span>
+      {isProduction && <span className={`shrink-0 flex ${HIDDEN_IF_NARROW}`}><ProductionBadge /></span>}
       <label className="sr-only" htmlFor={`terminal-pane-${pane}`}>Bereich {pane + 1}: Sitzung auswählen</label>
       <select
         id={`terminal-pane-${pane}`}
@@ -61,7 +69,7 @@ export const PaneHeader: React.FC<PaneHeaderProps> = ({
           aria-label="Bereiche tauschen"
           title="Bereiche tauschen"
           onClick={onSwapPanes}
-          className={HEADER_BUTTON}
+          className={`${HEADER_BUTTON} ${HIDDEN_IF_NARROW}`}
         ><SwapIcon className="w-3.5 h-3.5" /></button>
       )}
       <button
@@ -69,7 +77,7 @@ export const PaneHeader: React.FC<PaneHeaderProps> = ({
         aria-label="Bereich maximieren (Teilung aufheben)"
         title="Bereich maximieren (Teilung aufheben)"
         onClick={() => onMaximize(pane)}
-        className={HEADER_BUTTON}
+        className={`${HEADER_BUTTON} ${HIDDEN_IF_NARROW}`}
       ><Maximize2 className="w-3.5 h-3.5" /></button>
       <button
         type="button"

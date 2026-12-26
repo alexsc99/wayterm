@@ -2,7 +2,7 @@ import { Client, ClientChannel } from 'ssh2';
 import fs from 'fs';
 import path from 'path';
 import { BrowserWindow } from 'electron';
-import { ActiveTransferControl, TransferStats } from './types';
+import { ActiveTransferControl, ProgressReceiver, TransferStats } from './types';
 import { ChannelReader } from './ChannelReader';
 import { emitProgress } from './TransferRegistry';
 import { collectLocalTree } from './localTree';
@@ -11,6 +11,9 @@ import { assertPlainFileName } from './remoteNames';
 import { TRANSFER_CANCELLED } from '../../../src/utils/transferNotice';
 
 // SCP protocol (remote `scp -t` sink / `scp -f` source) over an SSH exec channel.
+
+/** Permissions, size and name of a file or folder. Nothing is cut off the name: `a ` is another file than `a`. */
+const ENTRY_HEADER = /^([0-7]{4}) (\d+) (.+)$/s;
 
 export async function scpUpload(
   client: Client,
@@ -280,7 +283,7 @@ export async function scpDownload(
   recursive: boolean,
   preserveTimes: boolean,
   control: ActiveTransferControl,
-  window?: BrowserWindow | null
+  window?: ProgressReceiver | null
 ): Promise<TransferStats> {
   let isRemoteDir = recursive;
   if (!isRemoteDir) {
@@ -386,7 +389,7 @@ export async function scpDownload(
       if (cmd === 0x44) {
         // 'D'<mode> <size> <dirname>\n
         const dirLine = await reader.readLine(checkCancelled);
-        const match = /^([0-7]{4})\s+(\d+)\s+(.+)$/.exec(dirLine.trim());
+        const match = ENTRY_HEADER.exec(dirLine);
         if (!match) {
           throw new Error(`Ungültiger SCP-Verzeichnis-Header: D${dirLine}`);
         }
@@ -428,7 +431,7 @@ export async function scpDownload(
       if (cmd === 0x43) {
         // 'C'<mode> <size> <filename>\n
         const fileLine = await reader.readLine(checkCancelled);
-        const match = /^([0-7]{4})\s+(\d+)\s+(.+)$/.exec(fileLine.trim());
+        const match = ENTRY_HEADER.exec(fileLine);
         if (!match) {
           throw new Error(`Ungültiger SCP-Datei-Header: C${fileLine}`);
         }

@@ -129,8 +129,9 @@ export function createTerminalKeyHandler(term: Terminal, sessionId: string, acti
       }
     }
 
-    // Cmd+V: Paste from clipboard (with optional multiline guard)
+    // Cmd+V: Paste from clipboard (with multiline guard), and only once: the menu bar has the same shortcut
     if (e.metaKey && e.code === 'KeyV') {
+      e.preventDefault();
       void actions.readTextFromClipboard().then((text) => {
         if (text) {
           actions.pasteWithGuard(sessionId, text);

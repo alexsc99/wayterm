@@ -80,6 +80,7 @@ export function useSplitWorkspace({
   // Source of truth for event handlers; `workspace` state mirrors it for rendering.
   const workspaceRef = useRef(workspace);
   const [sizes, setSizes] = useState<SplitSizes>(() => evenSizes(workspace.layout));
+  const sizesRef = useRef(sizes);
   const viewportRef = useRef<HTMLDivElement>(null);
   const previousIdsRef = useRef<ReadonlySet<string>>(new Set(sessions.map((session) => session.id)));
   const previousActiveRef = useRef(activeSessionId);
@@ -102,6 +103,17 @@ export function useSplitWorkspace({
       onSelectSessionRef.current(focusedId);
     }
   }, [activeSessionIdRef, onSelectSessionRef]);
+
+  /**
+   * Computed here and not in `setSizes`: React may run an updater again for every render, and the new object it
+   * returns each time would set off the layout effect below without end.
+   */
+  const changeSizes = useCallback((update: (previous: SplitSizes) => SplitSizes) => {
+    const next = update(sizesRef.current);
+    if (next === sizesRef.current) return;
+    sizesRef.current = next;
+    setSizes(next);
+  }, []);
 
   // Layout effect: a closed or added session is re-assigned before the stale panes are painted.
   useLayoutEffect(() => {
@@ -241,7 +253,7 @@ export function useSplitWorkspace({
 
   /** Moves one boundary within the range its neighbours allow. */
   const moveDivider = useCallback(({ axis, index }: DividerHandle, position: (value: number, low: number, high: number) => number) => {
-    setSizes((previous) => {
+    changeSizes((previous) => {
       const shaped = shapeSizes(previous, workspaceRef.current.layout);
       const key = axis === 'columns' ? 'cols' : 'rows';
       const boundaries = shaped[key];
@@ -254,7 +266,7 @@ export function useSplitWorkspace({
       next[index] = value;
       return { ...shaped, [key]: next };
     });
-  }, [axisMetrics]);
+  }, [axisMetrics, changeSizes]);
 
   /** Divider drag: viewport coordinates to a clamped boundary position. */
   const dragDividerTo = useCallback((handle: DividerHandle, clientX: number, clientY: number) => {
@@ -274,19 +286,19 @@ export function useSplitWorkspace({
 
   /** Spaces all boundaries of the divider's axis evenly again. */
   const resetDivider = useCallback(({ axis }: DividerHandle) => {
-    setSizes((previous) => {
+    changeSizes((previous) => {
       const { layout } = workspaceRef.current;
       const shaped = shapeSizes(previous, layout);
       const key = axis === 'columns' ? 'cols' : 'rows';
       const even = evenSizes(layout)[key];
       return even.every((value, index) => value === shaped[key][index]) ? shaped : { ...shaped, [key]: even };
     });
-  }, []);
+  }, [changeSizes]);
 
   useLayoutEffect(() => {
-    setSizes(clampSizes);
+    changeSizes(clampSizes);
     scheduleFit();
-  }, [workspace, sizes, isVisible, clampSizes, scheduleFit]);
+  }, [workspace, sizes, isVisible, changeSizes, clampSizes, scheduleFit]);
 
   // Observers and listeners that trigger a fit; created and torn down as one unit.
   useEffect(() => {
@@ -303,7 +315,7 @@ export function useSplitWorkspace({
       if (root) {
         viewportObserver = new ResizeObserver((entries) => {
           if (!entries.some((entry) => entry.contentRect.width > 0 && entry.contentRect.height > 0)) return;
-          setSizes(clampSizes);
+          changeSizes(clampSizes);
           scheduleFit();
         });
         viewportObserver.observe(root);
@@ -341,7 +353,7 @@ export function useSplitWorkspace({
       pendingResizes.forEach((pending) => window.clearTimeout(pending.timer));
       pendingResizes.clear();
     };
-  }, [clampSizes, containerRefs, rootContainerRef, scheduleFit]);
+  }, [changeSizes, clampSizes, containerRefs, rootContainerRef, scheduleFit]);
 
   const isSplit = workspace.layout !== 'single';
   const visibleKey = transitions.visibleSessionIds(workspace).join('\n');
@@ -381,6 +393,7 @@ export function useSplitWorkspace({
     assignSessionToPane,
     focusPane,
     swapPanes,
+    showWorkspace: commit,
     scheduleFit,
     surfaceRef,
     dividers,

@@ -2,7 +2,7 @@ import { SFTPWrapper, utils } from 'ssh2';
 import fs from 'fs';
 import path from 'path';
 import { BrowserWindow } from 'electron';
-import { ActiveTransferControl, PoolEntry, TransferStats } from './types';
+import { ActiveTransferControl, PoolEntry, ProgressReceiver, TransferStats } from './types';
 import { ConnectionPool } from './ConnectionPool';
 import { emitProgress } from './TransferRegistry';
 import { collectLocalTree } from './localTree';
@@ -69,6 +69,7 @@ export class SftpTransfers {
     const fileName = path.basename(localFilePath);
     // 644 is what servers use anyway; the extra round trip is only needed for other permissions.
     if (fileMode !== 0o644) await createFileWithMode(sftp, remoteFilePath, fileMode);
+    if (control.cancelled) throw new Error(TRANSFER_CANCELLED);
 
     if (fileSize === 0) {
       await new Promise<void>((resolve, reject) => {
@@ -420,7 +421,7 @@ export class SftpTransfers {
     transferId: string,
     preserveTimes: boolean,
     control: ActiveTransferControl,
-    window?: BrowserWindow | null
+    window?: ProgressReceiver | null
   ): Promise<TransferStats> {
     const sftp = entry.sftp;
     if (!sftp) {

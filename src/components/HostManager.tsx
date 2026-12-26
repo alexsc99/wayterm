@@ -1,13 +1,15 @@
 import React, { useState, useEffect, useRef, useMemo } from 'react';
 import { createPortal } from 'react-dom';
 import { SSHHost, SSHKeyFile, PortForward, PortForwardType, TunnelState } from '../types';
-import { describeForward, EXPOSED_FORWARD, isExposed } from '../utils/tunnels';
+import { applyHostEdit, cleanGroupName, findGroup } from '../utils/hostEdit';
+import { filterChoices, filterHosts, type HostFilter } from '../utils/hostFilter';
+import { groupNames } from '../utils/hostGroups';
+import { HostList } from './hosts/HostList';
+import { HostOrderFields } from './hosts/HostOrderFields';
+import { handleModalKeys, useModalFocus } from './hosts/modalFocus';
 import {
+  Archive,
   Server,
-  Terminal,
-  FolderGit2,
-  Send,
-  Edit2,
   Trash2,
   Key,
   Lock,
@@ -15,15 +17,10 @@ import {
   X,
   DownloadCloud,
   AlertCircle,
-  AlertTriangle,
   Cable,
   Search,
-  MousePointerClick,
   ChevronDown,
   ChevronRight,
-  ArrowRightLeft,
-  Route,
-  KeyRound,
   Settings2,
 } from 'lucide-react';
 
@@ -47,7 +44,7 @@ interface ForwardDraftErrors {
 const FORWARD_TYPE_LABELS: Record<PortForwardType, string> = {
   local: 'Lokal (-L)',
   remote: 'Remote (-R)',
-  dynamic: 'Dynamisch (-D SOCKS)',
+  dynamic: 'Dynamisch (-D)',
 };
 
 const FORWARD_TYPE_HELP: Record<PortForwardType, string> = {
@@ -123,6 +120,14 @@ interface HostManagerProps {
   onOpenSFTP: (host: SSHHost) => void;
   onOpenSCP: (host: SSHHost) => void;
   onImportSshConfig: () => void;
+  /** Export and import of hosts and settings. */
+  onOpenBackup: () => void;
+  /** Changes several hosts at once, e.g. all of a group. */
+  onSaveHosts: (hosts: SSHHost[]) => Promise<boolean>;
+  /** Opens a terminal for each of them. */
+  onConnectHosts: (hosts: SSHHost[]) => void;
+  /** Opens the page for commands on several servers, with these hosts chosen. */
+  onRunCommand: (hostIds: string[]) => void;
   onOpenSerialModal?: () => void;
   tunnels: TunnelState[];
   onStartTunnel: (hostId: string) => void;
@@ -144,6 +149,10 @@ export const HostManager: React.FC<HostManagerProps> = ({
   onOpenSFTP,
   onOpenSCP,
   onImportSshConfig,
+  onOpenBackup,
+  onSaveHosts,
+  onConnectHosts,
+  onRunCommand,
   onOpenSerialModal,
   tunnels,
   onStartTunnel,
@@ -155,9 +164,7 @@ export const HostManager: React.FC<HostManagerProps> = ({
   const [isSaving, setIsSaving] = useState(false);
   const savingRef = useRef(false);
   const saveAttemptRef = useRef(0);
-  const [deletingHostId, setDeletingHostId] = useState<string | null>(null);
-  type FilterType = 'all' | 'key' | 'password' | 'port22' | 'customPort';
-  const [activeFilter, setActiveFilter] = useState<FilterType>('all');
+  const [chosenFilter, setChosenFilter] = useState<HostFilter>('all');
   const [forwardDrafts, setForwardDrafts] = useState<ForwardDraft[]>([]);
   const [showAdvanced, setShowAdvanced] = useState(false);
   const [forwardSubmitAttempted, setForwardSubmitAttempted] = useState(false);
@@ -176,19 +183,12 @@ export const HostManager: React.FC<HostManagerProps> = ({
     }
   };
 
-  const totalCount = hosts.length;
-  const keyCount = hosts.filter((h) => h.authType === 'key').length;
-  const passwordCount = hosts.filter((h) => h.authType === 'password').length;
-  const port22Count = hosts.filter((h) => (h.port || 22) === 22).length;
-  const customPortCount = hosts.filter((h) => (h.port || 22) !== 22).length;
-
-  const filterPills: { id: FilterType; label: string; count: number }[] = [
-    { id: 'all', label: 'Alle', count: totalCount },
-    { id: 'key', label: 'Mit SSH-Key', count: keyCount },
-    { id: 'password', label: 'Mit Passwort', count: passwordCount },
-    { id: 'port22', label: 'Port 22', count: port22Count },
-    { id: 'customPort', label: 'Andere Ports', count: customPortCount },
-  ];
+  const filterPills = useMemo(() => filterChoices(hosts), [hosts]);
+  const activeFilter = filterPills.some(({ id }) => id === chosenFilter) ? chosenFilter : 'all';
+  // The filter goes away with its last host, e.g. the last favourite, and does not come back with the next one.
+  if (activeFilter !== chosenFilter) setChosenFilter(activeFilter);
+  const isFiltered = activeFilter !== 'all' || localSearch.trim() !== '';
+  const visibleHosts = useMemo(() => filterHosts(hosts, activeFilter, localSearch), [hosts, activeFilter, localSearch]);
 
   // Form State
   const [formData, setFormData] = useState<Partial<SSHHost>>({
@@ -202,6 +202,11 @@ export const HostManager: React.FC<HostManagerProps> = ({
     keyPath: '',
   });
 
+  const modalRef = useModalFocus(isAddModalOpen);
+  /** Without the edited host, so that the last one of a group can also change how its name is written. */
+  const otherGroups = useMemo(() => groupNames(hosts.filter(({ id }) => id !== editingHost?.id)), [hosts, editingHost]);
+  /** From another Mac, or from a folder that is not listed here. Without an option of its own the first key would seem to be chosen. */
+  const isKeyUnlisted = !!formData.keyPath && !keys.some(({ path }) => path === formData.keyPath);
   const jumpCandidates = hosts.filter((h) => h.id !== editingHost?.id);
   const jumpError = (() => {
     const jumpId = formData.jumpHostId;
@@ -228,7 +233,7 @@ export const HostManager: React.FC<HostManagerProps> = ({
       authType: 'password',
       password: '',
       passphrase: '',
-      keyPath: keys.length > 0 ? keys[0].path : '',
+      keyPath: '',
     });
     setPortInput('22');
     setForwardDrafts([]);
@@ -240,11 +245,12 @@ export const HostManager: React.FC<HostManagerProps> = ({
     if (newHostRequestId > 0) resetNewHostDraft();
   }, [newHostRequestId]);
 
+  // Only for a login with a key: another host would be changed by just opening and saving it.
   useEffect(() => {
-    if (isAddModalOpen && !formData.keyPath && keys.length > 0) {
+    if (isAddModalOpen && formData.authType === 'key' && !formData.keyPath && keys.length > 0) {
       setFormData((prev) => (prev.keyPath ? prev : { ...prev, keyPath: keys[0].path }));
     }
-  }, [keys, isAddModalOpen, formData.keyPath]);
+  }, [keys, isAddModalOpen, formData.authType, formData.keyPath]);
 
   const openAddModal = () => {
     resetNewHostDraft();
@@ -267,7 +273,9 @@ export const HostManager: React.FC<HostManagerProps> = ({
       }))
     );
     setForwardSubmitAttempted(false);
-    setShowAdvanced(!!(host.jumpHostId || host.proxyCommand || host.agentForwarding || host.shellIntegration || host.portForwards?.length));
+    setShowAdvanced(
+      !!(host.jumpHostId || host.proxyCommand || host.agentForwarding || host.shellIntegration || host.startupCommand || host.portForwards?.length)
+    );
     setIsAddModalOpen(true);
   };
 
@@ -292,6 +300,11 @@ export const HostManager: React.FC<HostManagerProps> = ({
       return;
     }
 
+    const portError = portInput ? validatePortField(portInput, 'Port') : undefined;
+    if (portError) {
+      setFormError(portError);
+      return;
+    }
     if (jumpError) {
       setShowAdvanced(true);
       setFormError(jumpError);
@@ -303,37 +316,34 @@ export const HostManager: React.FC<HostManagerProps> = ({
       setFormError('Bitte korrigiere die markierten Port-Weiterleitungen.');
       return;
     }
-    const parsedPort = parseInt(portInput, 10);
-    const finalPort = Number.isFinite(parsedPort) && parsedPort >= 1 && parsedPort <= 65535 ? parsedPort : 22;
-
-    const hostToSave: SSHHost = {
+    const portForwards = forwardDrafts.map((d) => {
+      const fwd: PortForward = { id: d.id, type: d.type, bindPort: parsePortValue(d.bindPort)! };
+      const bindAddress = d.bindAddress.trim();
+      if (bindAddress) fwd.bindAddress = bindAddress;
+      if (d.type !== 'dynamic') {
+        fwd.targetHost = d.targetHost.trim();
+        fwd.targetPort = parsePortValue(d.targetPort)!;
+      }
+      return fwd;
+    });
+    const group = cleanGroupName(formData.group ?? '');
+    const edited: SSHHost = {
+      // Whatever has no field here stays.
+      ...formData,
       id: editingHost ? editingHost.id : `host_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
       label: (formData.label && formData.label.trim()) || formData.hostname.trim(),
       hostname: formData.hostname.trim(),
-      port: finalPort,
+      port: parsePortValue(portInput) ?? 22,
       username: formData.username.trim(),
       authType: formData.authType || 'password',
-      password: formData.password || '',
-      passphrase: formData.passphrase || '',
-      keyPath: formData.keyPath || '',
       createdAt: editingHost ? editingHost.createdAt : Date.now(),
+      proxyCommand: formData.jumpHostId ? undefined : formData.proxyCommand?.trim() || undefined,
+      portForwards: portForwards.length > 0 ? portForwards : undefined,
+      group: findGroup(group, otherGroups) ?? (group || undefined),
+      startupCommand: formData.startupCommand?.trim() || undefined,
     };
-    if (formData.jumpHostId) hostToSave.jumpHostId = formData.jumpHostId;
-    else if (formData.proxyCommand?.trim()) hostToSave.proxyCommand = formData.proxyCommand.trim();
-    if (formData.agentForwarding) hostToSave.agentForwarding = true;
-    if (formData.shellIntegration) hostToSave.shellIntegration = true;
-    if (forwardDrafts.length > 0) {
-      hostToSave.portForwards = forwardDrafts.map((d) => {
-        const fwd: PortForward = { id: d.id, type: d.type, bindPort: parsePortValue(d.bindPort)! };
-        const bindAddress = d.bindAddress.trim();
-        if (bindAddress) fwd.bindAddress = bindAddress;
-        if (d.type !== 'dynamic') {
-          fwd.targetHost = d.targetHost.trim();
-          fwd.targetPort = parsePortValue(d.targetPort)!;
-        }
-        return fwd;
-      });
-    }
+    const savedHost = hosts.find(({ id }) => id === editingHost?.id) ?? editingHost;
+    const hostToSave = editingHost && savedHost ? applyHostEdit(savedHost, editingHost, edited) : edited;
 
     const attempt = ++saveAttemptRef.current;
     savingRef.current = true;
@@ -359,28 +369,11 @@ export const HostManager: React.FC<HostManagerProps> = ({
     }
   };
 
-  const filteredHosts = hosts.filter((h) => {
-    if (activeFilter === 'key' && h.authType !== 'key') return false;
-    if (activeFilter === 'password' && h.authType !== 'password') return false;
-    if (activeFilter === 'port22' && (h.port || 22) !== 22) return false;
-    if (activeFilter === 'customPort' && (h.port || 22) === 22) return false;
-
-    const q = (localSearch || '').toLowerCase().trim();
-    if (!q) return true;
-
-    return (
-      (h.label && h.label.toLowerCase().includes(q)) ||
-      h.hostname.toLowerCase().includes(q) ||
-      h.username.toLowerCase().includes(q) ||
-      String(h.port || 22).includes(q)
-    );
-  });
-
   return (
     <div className="p-6 max-w-5xl mx-auto space-y-6">
       {/* Top action bar */}
-      <div className="flex items-center justify-between border-b border-zinc-800 pb-4">
-        <div>
+      <div className="flex flex-col xl:flex-row xl:items-center justify-between gap-3 border-b border-zinc-800 pb-4">
+        <div className="min-w-0">
           <h2 className="text-lg font-semibold text-zinc-100 flex items-center gap-2">
             <Server className="w-5 h-5 text-blue-400" />
             SSH-Server & Verbindungen
@@ -390,7 +383,7 @@ export const HostManager: React.FC<HostManagerProps> = ({
           </p>
         </div>
 
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2 xl:shrink-0">
           {onOpenSerialModal && (
             <button
               onClick={onOpenSerialModal}
@@ -410,6 +403,14 @@ export const HostManager: React.FC<HostManagerProps> = ({
             <span>~/.ssh/config importieren</span>
           </button>
           <button
+            onClick={onOpenBackup}
+            className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-zinc-700 bg-zinc-900 hover:bg-zinc-800 text-zinc-300 text-xs font-medium transition-colors"
+            title="Hosts und Einstellungen in eine Datei sichern oder aus einer übernehmen"
+          >
+            <Archive className="w-3.5 h-3.5" />
+            <span>Sicherung</span>
+          </button>
+          <button
             onClick={openAddModal}
             className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-500 text-white text-xs font-medium transition-colors shadow-sm"
           >
@@ -427,7 +428,8 @@ export const HostManager: React.FC<HostManagerProps> = ({
             type="text"
             value={localSearch}
             onChange={(e) => handleSearchChange(e.target.value)}
-            placeholder="Hosts suchen nach Name, Hostname, IP oder Benutzer..."
+            aria-label="Hosts suchen"
+            placeholder="Hosts suchen nach Name, Hostname, IP, Benutzer oder Gruppe..."
             className="w-full bg-zinc-900/90 border border-zinc-800 focus:border-blue-500 rounded-xl pl-10 pr-10 py-2.5 text-sm text-zinc-100 placeholder-zinc-500 outline-none transition-colors shadow-inner"
           />
           {localSearch && (
@@ -436,6 +438,7 @@ export const HostManager: React.FC<HostManagerProps> = ({
               onClick={() => handleSearchChange('')}
               className="absolute right-3 top-1/2 -translate-y-1/2 text-zinc-400 hover:text-zinc-200 p-1 rounded-md transition-colors"
               title="Suche leeren"
+              aria-label="Suche leeren"
             >
               <X className="w-4 h-4" />
             </button>
@@ -450,7 +453,8 @@ export const HostManager: React.FC<HostManagerProps> = ({
               <button
                 key={pill.id}
                 type="button"
-                onClick={() => setActiveFilter(pill.id)}
+                aria-pressed={isActive}
+                onClick={() => setChosenFilter(pill.id)}
                 className={`px-3 py-1.5 rounded-lg text-xs font-medium transition-colors border ${
                   isActive
                     ? 'bg-blue-600 text-white border-blue-500 shadow-sm'
@@ -465,7 +469,7 @@ export const HostManager: React.FC<HostManagerProps> = ({
       </div>
 
       {/* Hosts List */}
-      {filteredHosts.length === 0 ? (
+      {visibleHosts.length === 0 ? (
         <div className="text-center py-16 bg-zinc-900/50 border border-dashed border-zinc-800 rounded-xl">
           <Server className="w-10 h-10 text-zinc-600 mx-auto mb-3" />
           <h3 className="text-sm font-medium text-zinc-300">Keine Hosts gefunden</h3>
@@ -497,7 +501,7 @@ export const HostManager: React.FC<HostManagerProps> = ({
                 type="button"
                 onClick={() => {
                   handleSearchChange('');
-                  setActiveFilter('all');
+                  setChosenFilter('all');
                 }}
                 className="inline-flex items-center gap-1.5 px-3 py-1.5 border border-zinc-700 bg-zinc-900 hover:bg-zinc-800 text-zinc-300 text-xs font-medium rounded-lg transition-colors"
               >
@@ -507,201 +511,33 @@ export const HostManager: React.FC<HostManagerProps> = ({
           </div>
         </div>
       ) : (
-        <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-          {filteredHosts.map((h) => {
-            const matchedKey = keys.find((k) => k.path === h.keyPath);
-            const forwards = h.portForwards ?? [];
-            const hasTunnel = tunnels.some((tunnel) => tunnel.hostId === h.id);
-            return (
-              <div
-                key={h.id}
-                onDoubleClick={() => onConnectTerminal(h)}
-                className="group relative bg-zinc-900/70 hover:bg-zinc-900/90 border border-zinc-800/80 hover:border-zinc-700 rounded-xl p-4 flex flex-col justify-between gap-3.5 transition-all cursor-pointer select-none"
-              >
-                <div className="flex items-start justify-between gap-2">
-                  <div className="flex items-start gap-3 min-w-0">
-                    <div className="w-9 h-9 rounded-lg bg-blue-500/10 border border-blue-500/20 flex items-center justify-center text-blue-400 shrink-0 mt-0.5">
-                      <Server className="w-4 h-4" />
-                    </div>
-                    <div className="min-w-0">
-                      <div className="flex items-center gap-2 flex-wrap">
-                        <span className="font-semibold text-sm text-zinc-100 truncate" title={h.label || h.hostname}>
-                          {h.label || h.hostname}
-                        </span>
-                        <span className="text-xs text-zinc-400 font-mono truncate" title={`${h.username}@${h.hostname}:${h.port}`}>
-                          {h.username}@{h.hostname}:{h.port}
-                        </span>
-                      </div>
-                      <div className="text-xs text-zinc-500 mt-1 flex items-center gap-2">
-                        {h.authType === 'key' ? (
-                          <span className="flex items-center gap-1 text-emerald-400 truncate">
-                            <Key className="w-3 h-3 shrink-0" />
-                            <span className="truncate">Key: {matchedKey ? matchedKey.name : h.keyPath ? h.keyPath.split('/').pop() : 'SSH-Key'}</span>
-                          </span>
-                        ) : (
-                          <span className={`flex items-center gap-1 truncate ${h.password ? 'text-zinc-400' : 'text-amber-400/90'}`}>
-                            <Lock className="w-3 h-3 shrink-0" />
-                            <span className="truncate">{h.password ? 'Passwort gespeichert' : 'Passwortabfrage bei Verbindung'}</span>
-                          </span>
-                        )}
-                      </div>
-                      {(h.jumpHostId || h.proxyCommand || h.agentForwarding || forwards.length > 0) && (
-                        <div className="mt-1.5 flex items-center gap-1.5 flex-wrap">
-                          {h.jumpHostId && (() => {
-                            const jump = hosts.find((j) => j.id === h.jumpHostId);
-                            const jumpLabel = jump ? jump.label || jump.hostname : 'gelöschter Host';
-                            return (
-                              <span
-                                className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md border text-[10px] font-medium max-w-[12rem] ${
-                                  jump ? 'border-sky-500/30 bg-sky-500/10 text-sky-300' : 'border-red-500/30 bg-red-500/10 text-red-300'
-                                }`}
-                                title={`Verbindung über Jump-Host ${jumpLabel}`}
-                              >
-                                <Route className="w-3 h-3 shrink-0" />
-                                <span className="truncate">via {jumpLabel}</span>
-                              </span>
-                            );
-                          })()}
-                          {h.proxyCommand && (
-                            <span
-                              className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md border border-sky-500/30 bg-sky-500/10 text-sky-300 text-[10px] font-medium"
-                              title={`Verbindung über ${h.proxyCommand}`}
-                            >
-                              <Route className="w-3 h-3 shrink-0" />
-                              Proxy-Befehl
-                            </span>
-                          )}
-                          {h.agentForwarding && (
-                            <span
-                              className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md border border-violet-500/30 bg-violet-500/10 text-violet-300 text-[10px] font-medium"
-                              title="SSH-Agent wird weitergeleitet"
-                            >
-                              <KeyRound className="w-3 h-3 shrink-0" />
-                              Agent
-                            </span>
-                          )}
-                          {forwards.length > 0 && (
-                            <span
-                              className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md border border-amber-500/30 bg-amber-500/10 text-amber-300 text-[10px] font-medium"
-                              title={forwards.map(describeForward).join('\n')}
-                            >
-                              <ArrowRightLeft className="w-3 h-3 shrink-0" />
-                              {forwards.length} {forwards.length === 1 ? 'Weiterleitung' : 'Weiterleitungen'}
-                            </span>
-                          )}
-                          {forwards.some(isExposed) && (
-                            <span className="inline-flex items-center gap-1 text-amber-400 text-[10px] font-medium">
-                              <AlertTriangle className="w-3 h-3 shrink-0" />
-                              {EXPOSED_FORWARD}
-                            </span>
-                          )}
-                        </div>
-                      )}
-                    </div>
-                  </div>
-
-                  <div className="flex items-center gap-1 shrink-0" onClick={(e) => e.stopPropagation()}>
-                    <button
-                      onClick={() => openEditModal(h)}
-                      className="p-1.5 hover:bg-zinc-800 rounded-lg text-zinc-400 hover:text-zinc-200 transition-colors"
-                      title="Bearbeiten"
-                    >
-                      <Edit2 className="w-4 h-4" />
-                    </button>
-                    {deletingHostId === h.id ? (
-                      <div className="flex items-center gap-1.5 bg-red-950/40 border border-red-500/30 px-2 py-1 rounded-lg">
-                        <span className="text-xs text-red-300 font-medium">Löschen?</span>
-                        <button
-                          onClick={() => {
-                            onDeleteHost(h.id);
-                            setDeletingHostId(null);
-                          }}
-                          className="px-2 py-0.5 bg-red-600 hover:bg-red-500 text-white text-[11px] font-medium rounded transition-colors"
-                        >
-                          Ja
-                        </button>
-                        <button
-                          onClick={() => setDeletingHostId(null)}
-                          className="px-2 py-0.5 bg-zinc-800 hover:bg-zinc-700 text-zinc-300 text-[11px] rounded transition-colors"
-                        >
-                          Nein
-                        </button>
-                      </div>
-                    ) : (
-                      <button
-                        onClick={() => setDeletingHostId(h.id)}
-                        className="p-1.5 hover:bg-red-500/10 rounded-lg text-zinc-400 hover:text-red-400 transition-colors"
-                        title="Löschen"
-                      >
-                        <Trash2 className="w-4 h-4" />
-                      </button>
-                    )}
-                  </div>
-                </div>
-
-                {/* Quick Connection Actions & Double-click hint */}
-                <div className="flex items-center justify-between pt-2.5 border-t border-zinc-800/60 mt-auto">
-                  <div className={`flex items-center gap-1.5 ${forwards.length > 0 ? 'flex-wrap' : ''}`} onClick={(e) => e.stopPropagation()} onDoubleClick={(e) => e.stopPropagation()}>
-                    <button
-                      onClick={() => onConnectTerminal(h)}
-                      className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-zinc-800 hover:bg-blue-600 hover:text-white text-zinc-200 text-xs font-medium transition-colors border border-zinc-700"
-                      title="Terminal-Sitzung starten"
-                    >
-                      <Terminal className="w-3.5 h-3.5 text-blue-400 group-hover:text-white" />
-                      <span>Terminal</span>
-                    </button>
-
-                    <button
-                      onClick={() => onOpenSFTP(h)}
-                      className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-zinc-800 hover:bg-emerald-600 hover:text-white text-zinc-200 text-xs font-medium transition-colors border border-zinc-700"
-                      title="SFTP Dateimanager öffnen"
-                    >
-                      <FolderGit2 className="w-3.5 h-3.5 text-emerald-400" />
-                      <span>SFTP</span>
-                    </button>
-
-                    <button
-                      onClick={() => onOpenSCP(h)}
-                      className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-zinc-800 hover:bg-purple-600 hover:text-white text-zinc-200 text-xs font-medium transition-colors border border-zinc-700"
-                      title="SCP Befehl bauen"
-                    >
-                      <Send className="w-3.5 h-3.5 text-purple-400" />
-                      <span>SCP</span>
-                    </button>
-
-                    {forwards.length > 0 && (
-                      <button
-                        onClick={(e) => {
-                          // The second click of a double click would stop it again.
-                          if (e.detail > 1) return;
-                          if (hasTunnel) onStopTunnel(h.id);
-                          else onStartTunnel(h.id);
-                        }}
-                        className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-zinc-800 hover:bg-amber-600 hover:text-white text-zinc-200 text-xs font-medium transition-colors border border-zinc-700"
-                        title={hasTunnel ? 'Weiterleitungen dieses Hosts beenden' : 'Weiterleitungen ohne Terminal starten'}
-                      >
-                        <ArrowRightLeft className="w-3.5 h-3.5 text-amber-400" />
-                        <span>{hasTunnel ? 'Tunnel stoppen' : 'Tunnel'}</span>
-                      </button>
-                    )}
-                  </div>
-
-                  {forwards.length === 0 && (
-                    <span className="text-[11px] text-zinc-500 opacity-0 group-hover:opacity-100 transition-opacity hidden xl:flex items-center gap-1 shrink-0 ml-2 select-none pointer-events-none">
-                      <MousePointerClick className="w-3 h-3 text-zinc-400" />
-                      <span>Doppelklick zum Verbinden</span>
-                    </span>
-                  )}
-                </div>
-              </div>
-            );
-          })}
-        </div>
+        <HostList
+          hosts={hosts}
+          visibleHosts={visibleHosts}
+          isFiltered={isFiltered}
+          keys={keys}
+          tunnels={tunnels}
+          onEdit={openEditModal}
+          onDeleteHost={onDeleteHost}
+          onSaveHosts={onSaveHosts}
+          onConnectTerminal={onConnectTerminal}
+          onConnectHosts={onConnectHosts}
+          onRunCommand={onRunCommand}
+          onOpenSFTP={onOpenSFTP}
+          onOpenSCP={onOpenSCP}
+          onStartTunnel={onStartTunnel}
+          onStopTunnel={onStopTunnel}
+        />
       )}
 
       {/* Add / Edit Modal */}
       {isAddModalOpen && createPortal(
-        <div className="fixed inset-0 bg-black/60 backdrop-blur-sm flex items-center justify-center z-50 p-4">
+        <div
+          ref={modalRef}
+          tabIndex={-1}
+          className="fixed inset-0 bg-black/60 backdrop-blur-sm flex items-center justify-center z-50 p-4 outline-none"
+          onKeyDown={(e) => handleModalKeys(e, closeModal)}
+        >
           <div role="dialog" aria-modal="true" aria-labelledby="host-modal-title" className="bg-zinc-900 border border-zinc-700 rounded-2xl w-full max-w-lg max-h-[90vh] flex flex-col shadow-2xl overflow-hidden">
             <div className="px-6 py-4 border-b border-zinc-800 flex items-center justify-between">
               <h3 id="host-modal-title" className="font-semibold text-sm text-zinc-100">
@@ -717,22 +553,25 @@ export const HostManager: React.FC<HostManagerProps> = ({
               </button>
             </div>
 
-            <form onSubmit={handleSave} aria-busy={isSaving} className="p-6 space-y-4 overflow-y-auto">
-              {formError && (
-                <div className="p-3 bg-red-500/10 border border-red-500/20 rounded-lg text-xs text-red-400 flex items-center justify-between">
-                  <div className="flex items-center gap-2">
-                    <AlertCircle className="w-4 h-4 shrink-0" />
-                    <span>{formError}</span>
-                  </div>
-                  <button
-                    type="button"
-                    onClick={() => setFormError(null)}
-                    className="text-red-400 hover:text-red-300"
-                  >
-                    <X className="w-3.5 h-3.5" />
-                  </button>
+            {/* Above the form, because the button is at its end: in there the message would be scrolled out of sight. */}
+            {formError && (
+              <div role="alert" className="shrink-0 mx-6 mt-4 p-3 bg-red-500/10 border border-red-500/20 rounded-lg text-xs text-red-400 flex items-center justify-between">
+                <div className="flex items-center gap-2">
+                  <AlertCircle className="w-4 h-4 shrink-0" />
+                  <span>{formError}</span>
                 </div>
-              )}
+                <button
+                  type="button"
+                  aria-label="Meldung schließen"
+                  onClick={() => setFormError(null)}
+                  className="text-red-400 hover:text-red-300"
+                >
+                  <X className="w-3.5 h-3.5" />
+                </button>
+              </div>
+            )}
+
+            <form onSubmit={handleSave} aria-busy={isSaving} className="p-6 space-y-4 overflow-y-auto">
               <div>
                 <label htmlFor="host-label" className="block text-xs font-medium text-zinc-400 mb-1">
                   Server-Label / Anzeigename (optional)
@@ -754,7 +593,7 @@ export const HostManager: React.FC<HostManagerProps> = ({
                   </label>
                   <input
                     id="host-hostname"
-                    autoFocus
+                    data-initial-focus
                     type="text"
                     required
                     placeholder="192.168.1.100 oder server.de"
@@ -837,9 +676,9 @@ export const HostManager: React.FC<HostManagerProps> = ({
                     <label htmlFor="host-key" className="block text-xs font-medium text-zinc-400 mb-1">
                       Schlüssel aus ~/.ssh auswählen
                     </label>
-                    {keys.length === 0 ? (
-                      <p className="text-xs text-amber-400">
-                        Keine Keys in ~/.ssh gefunden. Bitte wechsle oben auf den Reiter "SSH-Keys" und erstelle einen Schlüssel.
+                    {keys.length === 0 && !isKeyUnlisted ? (
+                      <p className="text-xs text-amber-300">
+                        Keine Keys in ~/.ssh gefunden. Erstelle zuerst einen im Bereich „SSH-Keys“.
                       </p>
                     ) : (
                       <select
@@ -848,6 +687,7 @@ export const HostManager: React.FC<HostManagerProps> = ({
                         onChange={(e) => setFormData({ ...formData, keyPath: e.target.value })}
                         className="w-full bg-zinc-900 border border-zinc-700 rounded-lg px-3 py-2 text-xs text-zinc-100 focus:outline-none focus:border-blue-500"
                       >
+                        {isKeyUnlisted && <option value={formData.keyPath}>{formData.keyPath} (nicht in ~/.ssh gefunden)</option>}
                         {keys.map((k) => (
                           <option key={k.path} value={k.path}>
                             {k.name} ({k.type.toUpperCase()}) {k.isEncrypted ? '🔒 Passphrase' : ''}
@@ -887,7 +727,13 @@ export const HostManager: React.FC<HostManagerProps> = ({
                 </div>
               )}
 
-              {/* Advanced: jump host, proxy command, agent forwarding, port forwards */}
+              <HostOrderFields
+                value={formData}
+                groups={otherGroups}
+                onChange={(patch) => setFormData((prev) => ({ ...prev, ...patch }))}
+              />
+
+              {/* Advanced: start command, jump host, proxy command, agent forwarding, port forwards */}
               <div className="rounded-xl border border-zinc-800 bg-zinc-950/40">
                 <button
                   type="button"
@@ -900,9 +746,10 @@ export const HostManager: React.FC<HostManagerProps> = ({
                     <Settings2 className="w-3.5 h-3.5 text-zinc-400" />
                     Erweitert
                   </span>
-                  {!showAdvanced && (formData.jumpHostId || formData.proxyCommand || formData.agentForwarding || formData.shellIntegration || forwardDrafts.length > 0) && (
+                  {!showAdvanced && (formData.jumpHostId || formData.proxyCommand || formData.agentForwarding || formData.shellIntegration || formData.startupCommand || forwardDrafts.length > 0) && (
                     <span className="text-[10px] text-zinc-500">
                       {[
+                        formData.startupCommand ? 'Startbefehl' : null,
                         formData.jumpHostId ? 'Jump-Host' : formData.proxyCommand ? 'Proxy-Befehl' : null,
                         formData.agentForwarding ? 'Agent' : null,
                         formData.shellIntegration ? 'Shell-Integration' : null,
@@ -918,6 +765,28 @@ export const HostManager: React.FC<HostManagerProps> = ({
 
                 {showAdvanced && (
                   <div className="px-3 pb-3 space-y-4 border-t border-zinc-800 pt-3">
+                    {/* Start command */}
+                    <div>
+                      <label htmlFor="host-startup" className="block text-xs font-medium text-zinc-400 mb-1">
+                        Startbefehl
+                      </label>
+                      <input
+                        id="host-startup"
+                        type="text"
+                        spellCheck={false}
+                        autoCapitalize="off"
+                        autoComplete="off"
+                        placeholder="tmux new -A -s main"
+                        value={formData.startupCommand || ''}
+                        onChange={(e) => setFormData({ ...formData, startupCommand: e.target.value })}
+                        className="w-full bg-zinc-900 border border-zinc-700 rounded-lg px-3 py-2 text-xs text-zinc-100 font-mono focus:outline-none focus:border-blue-500"
+                      />
+                      <p className="text-[11px] text-zinc-500 mt-1">
+                        Wayterm tippt diese Zeile in jedes neue Terminal dieses Hosts, auch nach einer Neuverbindung. Mit ⌃C, bevor
+                        sie dasteht, lässt du sie einmal aus. Sie wird unverschlüsselt gespeichert, also keine Passwörter eintragen.
+                      </p>
+                    </div>
+
                     {/* Jump host */}
                     <div>
                       <label htmlFor="host-jump" className="block text-xs font-medium text-zinc-400 mb-1">

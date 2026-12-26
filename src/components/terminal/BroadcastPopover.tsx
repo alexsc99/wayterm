@@ -1,9 +1,14 @@
 import React from 'react';
-import { Radio, X } from 'lucide-react';
-import type { SSHSession } from '../../types';
+import { AlertTriangle, Radio, X } from 'lucide-react';
+import type { SSHHost, SSHSession } from '../../types';
+import { hostName } from '../../utils/hostGroups';
+import { quoteNames } from '../../utils/hostMarks';
+import { ProductionBadge } from '../hosts/ProductionBadge';
 
 interface BroadcastPopoverProps {
   sessions: SSHSession[];
+  /** Host of every SSH tab as it is saved now, by session id. */
+  hostsBySession: ReadonlyMap<string, SSHHost>;
   /** Sessions whose input is mirrored to each other. */
   selectedIds: ReadonlySet<string>;
   visibleIds: readonly string[];
@@ -12,7 +17,14 @@ interface BroadcastPopoverProps {
 }
 
 /** Chooses the sessions that receive each other's keyboard input. */
-export const BroadcastPopover: React.FC<BroadcastPopoverProps> = ({ sessions, selectedIds, visibleIds, onChange, onClose }) => {
+export const BroadcastPopover: React.FC<BroadcastPopoverProps> = ({
+  sessions,
+  hostsBySession,
+  selectedIds,
+  visibleIds,
+  onChange,
+  onClose,
+}) => {
   const toggle = (id: string) => {
     const next = new Set(selectedIds);
     if (next.has(id)) next.delete(id);
@@ -20,6 +32,12 @@ export const BroadcastPopover: React.FC<BroadcastPopoverProps> = ({ sessions, se
     onChange(next);
   };
   const active = selectedIds.size > 1;
+  const production = new Set(
+    sessions.flatMap(({ id }) => {
+      const host = selectedIds.has(id) ? hostsBySession.get(id) : undefined;
+      return host?.isProduction ? [hostName(host)] : [];
+    })
+  );
 
   return (
     <div
@@ -84,12 +102,22 @@ export const BroadcastPopover: React.FC<BroadcastPopoverProps> = ({ sessions, se
                 onChange={() => toggle(session.id)}
                 className="accent-amber-500"
               />
-              <span className="flex-1 truncate">{session.title}</span>
+              <span className="flex-1 truncate" title={session.title}>{session.title}</span>
+              {hostsBySession.get(session.id)?.isProduction && <ProductionBadge />}
               {!session.connected && <span className="text-[10px] text-red-400">getrennt</span>}
             </label>
           </li>
         ))}
       </ul>
+      {production.size > 0 && (
+        <p role="status" className="flex items-start gap-1.5 rounded-lg border border-red-500/30 bg-red-500/10 px-2 py-1.5 text-[11px] leading-snug text-red-300">
+          <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
+          <span className="min-w-0 break-words">
+            {production.size === 1 ? 'Produktivserver' : `${production.size} Produktivserver`} in der Gruppe: {quoteNames([...production])}.
+            Jede Eingabe kommt auch dort an.
+          </span>
+        </p>
+      )}
       <p className={`text-[11px] ${active ? 'text-amber-300' : 'text-zinc-500'}`}>
         {active ? `Aktiv für ${selectedIds.size} Sitzungen` : 'Mindestens zwei Sitzungen markieren, um Broadcast zu aktivieren.'}
       </p>

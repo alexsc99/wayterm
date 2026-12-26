@@ -1,5 +1,7 @@
 import React, { useState, useRef } from 'react';
 import { FileText, Save, X, Check, AlertCircle, RefreshCw } from 'lucide-react';
+import { handleModalKeys } from './hosts/modalFocus';
+import { ProductionBadge } from './hosts/ProductionBadge';
 
 interface SFTPFileEditorModalProps {
   onClose: () => void;
@@ -10,6 +12,8 @@ interface SFTPFileEditorModalProps {
   onSave: (newContent: string) => Promise<void>;
   /** Why the file is shown without editing; undefined = editable. */
   readOnlyReason?: string;
+  /** The file is on a production server. */
+  isProduction?: boolean;
 }
 
 export const SFTPFileEditorModal: React.FC<SFTPFileEditorModalProps> = ({
@@ -19,6 +23,7 @@ export const SFTPFileEditorModal: React.FC<SFTPFileEditorModalProps> = ({
   initialContent,
   onSave,
   readOnlyReason,
+  isProduction = false,
 }) => {
   // A textarea only hands out LF. Files that use CRLF throughout get it back when saving.
   const [usesCrlf] = useState(() => initialContent.includes('\r\n') && !/(^|[^\r])\n/.test(initialContent));
@@ -86,20 +91,19 @@ export const SFTPFileEditorModal: React.FC<SFTPFileEditorModalProps> = ({
     else continueEditing();
   };
 
-  const handleKeyDown = (e: React.KeyboardEvent) => {
-    if (e.key === 'Escape') {
+  const handleKeyDown = (e: React.KeyboardEvent<HTMLElement>) => {
+    if (e.metaKey && e.key === 's') {
       e.preventDefault();
-      if (confirmingClose) continueEditing();
-      else requestClose();
-    } else if (e.metaKey && e.key === 's') {
-      e.preventDefault();
-      if (!confirmingClose) void handleSave();
+      void handleSave();
     }
+    handleModalKeys(e, requestClose);
   };
 
   const handleTab = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
-    if (e.key !== 'Tab' || readOnlyReason) return;
+    // ⇧Tab is the way out of the text.
+    if (e.key !== 'Tab' || e.shiftKey || readOnlyReason) return;
     e.preventDefault();
+    e.stopPropagation();
     const target = e.currentTarget;
     const start = target.selectionStart;
     const end = target.selectionEnd;
@@ -114,6 +118,9 @@ export const SFTPFileEditorModal: React.FC<SFTPFileEditorModalProps> = ({
 
   return (
     <div
+      role="dialog"
+      aria-modal="true"
+      aria-label={`${fileName} bearbeiten`}
       tabIndex={-1}
       onKeyDown={handleKeyDown}
       className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 backdrop-blur-sm p-4 outline-none"
@@ -128,6 +135,7 @@ export const SFTPFileEditorModal: React.FC<SFTPFileEditorModalProps> = ({
             <div className="min-w-0">
               <div className="flex items-center gap-2">
                 <span className="font-semibold text-xs text-zinc-100 truncate">{fileName}</span>
+                {isProduction && <ProductionBadge />}
                 {hasChanges && (
                   <span className="px-1.5 py-0.5 rounded text-[10px] bg-amber-500/20 text-amber-400 border border-amber-500/30">
                     Geändert
@@ -167,6 +175,7 @@ export const SFTPFileEditorModal: React.FC<SFTPFileEditorModalProps> = ({
               onClick={requestClose}
               className="p-1.5 rounded-lg text-zinc-400 hover:text-zinc-200 hover:bg-zinc-800 transition-colors cursor-pointer"
               title="Schließen (Esc)"
+              aria-label="Schließen"
             >
               <X className="w-4 h-4" />
             </button>
@@ -214,6 +223,7 @@ export const SFTPFileEditorModal: React.FC<SFTPFileEditorModalProps> = ({
               if (gutterRef.current) gutterRef.current.scrollTop = e.currentTarget.scrollTop;
             }}
             spellCheck={false}
+            aria-label="Inhalt der Datei"
             className="flex-1 p-3 bg-transparent text-zinc-200 focus-visible:outline-none resize-none leading-5 font-mono overflow-y-auto whitespace-pre tab-2"
           />
         </div>
@@ -241,6 +251,7 @@ export const SFTPFileEditorModal: React.FC<SFTPFileEditorModalProps> = ({
             <div
               role="alertdialog"
               aria-labelledby="sftp-editor-unsaved"
+              onKeyDown={(e) => handleModalKeys(e, continueEditing)}
               className="bg-zinc-900 border border-zinc-700 rounded-2xl w-full max-w-md shadow-2xl p-5 space-y-4"
             >
               <p id="sftp-editor-unsaved" className="text-xs text-zinc-300 leading-relaxed">

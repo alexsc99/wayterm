@@ -1,4 +1,4 @@
-import { useState, type ComponentProps, type ReactNode } from 'react';
+import { useRef, useState, type ComponentProps, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 import { OverwriteConfirmModal, type OverwriteChoice } from '../components/OverwriteConfirmModal';
 
@@ -12,16 +12,25 @@ export function useOverwritePrompt(): {
   askOverwrite: (question: Omit<OverwritePrompt, 'onChoose'>, signal?: AbortSignal) => Promise<OverwriteChoice>;
   overwritePrompt: ReactNode;
 } {
-  const [shown, setShown] = useState<OverwritePrompt | null>(null);
+  const [shown, setShown] = useState<{ id: number; prompt: OverwritePrompt } | null>(null);
+  const lastIdRef = useRef(0);
   return {
     askOverwrite: async (question, signal) => {
+      if (signal?.aborted) return 'cancel';
+      const formerFocus = document.activeElement;
+      const id = ++lastIdRef.current;
       const choice = await new Promise<OverwriteChoice>((onChoose) => {
-        signal?.addEventListener('abort', () => onChoose('cancel'));
-        setShown({ ...question, onChoose });
+        signal?.addEventListener('abort', () => onChoose('cancel'), { once: true });
+        setShown({ id, prompt: { ...question, onChoose } });
       });
-      setShown(null);
+      setShown((current) => (current?.id === id ? null : current));
+      // After the dialog is gone. Whoever is typing somewhere else by now stays there.
+      setTimeout(() => {
+        if (document.activeElement === document.body && formerFocus instanceof HTMLElement) formerFocus.focus();
+      });
       return choice;
     },
-    overwritePrompt: shown && createPortal(<OverwriteConfirmModal {...shown} />, document.body),
+    // A new question is a new dialog: a second Return must not answer it with the button that has the focus.
+    overwritePrompt: shown && createPortal(<OverwriteConfirmModal key={shown.id} {...shown.prompt} />, document.body),
   };
 }

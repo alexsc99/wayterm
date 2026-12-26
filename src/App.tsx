@@ -13,28 +13,41 @@ import { CommandPalette } from './components/CommandPalette';
 import { AppearanceModal } from './components/AppearanceModal';
 import { ToastContainer, ToastItem } from './components/Toast';
 import { TunnelIndicator } from './components/TunnelIndicator';
+import { BackupModal } from './components/BackupModal';
+import { SavedWorkspaceDialog } from './components/terminal/SavedWorkspaceDialog';
+import type { SavedWorkspaceRequest } from './components/terminal/SavedWorkspacesMenu';
+import type { Workspace } from './components/terminal/model';
+import { HostCommandRunner } from './components/HostCommandRunner';
+import { SystemLoadIndicator } from './components/monitor/SystemLoadIndicator';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { Search, Activity, Wifi, Terminal, Cable, Laptop, PanelLeft, Palette } from 'lucide-react';
 import { loadTerminalSettings } from './utils/terminalSettings';
 import { getAppTheme } from './utils/appThemes';
 import { isAuthError, isHostKeyError, isLoginRequired } from './utils/credentials';
+import { hostName } from './utils/hostGroups';
+import { quoteNames } from './utils/hostMarks';
+import {
+  arrangeSessions,
+  captureWorkspace,
+  createSession,
+  describeTab,
+  parseSavedTab,
+  type SavedTab,
+  type SavedWorkspace,
+} from './utils/savedWorkspaces';
 import { completeProxyCommands, describeImport, selectNewHosts } from './utils/sshConfigImport';
 import { TunnelNotices } from './utils/tunnels';
 import { useAppearance } from './hooks/useAppearance';
 import { useLoginDialogs } from './hooks/useLoginDialogs';
+import { useSavedWorkspaces } from './hooks/useSavedWorkspaces';
 
 const OPEN_SESSIONS_STORAGE_KEY = 'putty_plus_open_sessions';
 const SIDEBAR_COLLAPSED_STORAGE_KEY = 'putty_plus_sidebar_collapsed';
 const AUTO_RECONNECT_DELAYS_S = [2, 4, 8, 16, 30];
 const AUTO_RECONNECT_MAX_ATTEMPTS = 10;
 
-/** Tab list entry in localStorage: references only (never host objects or secrets). */
-interface PersistedSession {
-  type: TerminalSessionType;
-  hostId?: string;
-  serialConfig?: SerialConfig;
-  title: string;
-  titleLocked?: boolean;
+/** Tab list entry in localStorage. */
+interface PersistedSession extends SavedTab {
   neededUser?: boolean;
   /** Id under which the tab's scrollback snapshot was stored on quit. */
   snapshotId?: string;
@@ -45,8 +58,10 @@ interface PersistedSessionList {
   activeIndex: number;
 }
 
-const newSessionId = (prefix: 'local' | 'serial' | 'term') =>
-  `${prefix}_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+/** Long enough to stay unique for all the tabs that are opened in the same moment. */
+const newId = (prefix: string) => `${prefix}_${Date.now()}_${Math.random().toString(36).slice(2, 10)}`;
+
+const newSessionId = (type: TerminalSessionType) => newId(type === 'ssh' ? 'term' : type);
 
 const persistOpenSessions = (sessions: SSHSession[], activeSessionId: string | null) => {
   try {
@@ -56,13 +71,9 @@ const persistOpenSessions = (sessions: SSHSession[], activeSessionId: string | n
     }
     const list: PersistedSessionList = {
       sessions: sessions.map((session) => ({
-        type: session.type,
-        title: session.title,
-        titleLocked: session.titleLocked || undefined,
+        ...describeTab(session),
         neededUser: session.neededUser || undefined,
         snapshotId: session.id,
-        hostId: session.type === 'ssh' ? session.host?.id : undefined,
-        serialConfig: session.type === 'serial' ? session.serialConfig : undefined,
       })),
       activeIndex: sessions.findIndex((session) => session.id === activeSessionId),
     };
@@ -80,25 +91,12 @@ const readPersistedSessions = (): { sessions: (PersistedSession | null)[]; activ
     const parsed = JSON.parse(raw) as Partial<PersistedSessionList>;
     if (!Array.isArray(parsed.sessions)) return null;
     const sessions = parsed.sessions.map((entry: Partial<PersistedSession> | null): PersistedSession | null => {
-      if (!entry || typeof entry.title !== 'string') return null;
-      const common = {
-        title: entry.title,
-        ...(entry.titleLocked === true ? { titleLocked: true } : {}),
-        ...(entry.neededUser === true ? { neededUser: true } : {}),
-        ...(typeof entry.snapshotId === 'string' ? { snapshotId: entry.snapshotId } : {}),
+      const tab = parseSavedTab(entry);
+      return tab && {
+        ...tab,
+        ...(entry?.neededUser === true ? { neededUser: true } : {}),
+        ...(typeof entry?.snapshotId === 'string' ? { snapshotId: entry.snapshotId } : {}),
       };
-      if (entry.type === 'local') return { type: entry.type, ...common };
-      if (entry.type === 'ssh' && typeof entry.hostId === 'string') {
-        return { type: entry.type, ...common, hostId: entry.hostId };
-      }
-      if (
-        entry.type === 'serial' &&
-        typeof entry.serialConfig?.path === 'string' &&
-        typeof entry.serialConfig.baudRate === 'number'
-      ) {
-        return { type: entry.type, ...common, serialConfig: entry.serialConfig };
-      }
-      return null;
     });
     return { sessions, activeIndex: typeof parsed.activeIndex === 'number' ? parsed.activeIndex : -1 };
   } catch {
@@ -149,6 +147,12 @@ export const App: React.FC = () => {
   const [isCommandPaletteOpen, setIsCommandPaletteOpen] = useState(false);
   const { appearance, updateAppearance, terminalTheme } = useAppearance();
   const [isAppearanceOpen, setIsAppearanceOpen] = useState(false);
+  const [isBackupOpen, setIsBackupOpen] = useState(false);
+  const [isMonitorOpen, setIsMonitorOpen] = useState(false);
+  const toggleMonitor = () => setIsMonitorOpen((prev) => !prev);
+  const [commandRequest, setCommandRequest] = useState<{ hostIds: string[]; nonce: number } | null>(null);
+  const { savedWorkspaces, updateWorkspaces } = useSavedWorkspaces();
+  const [workspaceRequest, setWorkspaceRequest] = useState<SavedWorkspaceRequest | null>(null);
   const sidebarToggleRef = useRef<HTMLButtonElement>(null);
   const [isSidebarCollapsed, setIsSidebarCollapsed] = useState(() => {
     try {
@@ -163,6 +167,8 @@ export const App: React.FC = () => {
   // Directory the SFTP explorer should open (from a terminal's working directory); nonce re-triggers equal paths.
   const [sftpPathRequest, setSftpPathRequest] = useState<{ hostId: string; path: string; nonce: number } | null>(null);
   const [toasts, setToasts] = useState<ToastItem[]>([]);
+  const isDialogOpen =
+    isAddHostModalOpen || isSerialModalOpen || isCommandPaletteOpen || isAppearanceOpen || isBackupOpen || workspaceRequest !== null;
 
   const showToast = (
     message: string,
@@ -252,6 +258,19 @@ export const App: React.FC = () => {
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err);
       showToast(`Host konnte nicht gespeichert werden: ${message}`, 'error', 10000);
+      return false;
+    }
+  };
+
+  const handleSaveHosts = async (changed: SSHHost[]): Promise<boolean> => {
+    try {
+      if (!window.electronAPI) throw new Error('Hostspeicher nicht verfügbar.');
+      if (localStorage.getItem('terminus_hosts') !== null) throw new Error('Die Migration der alten Hostdaten ist noch nicht abgeschlossen.');
+      setHosts(await window.electronAPI.saveHosts(changed));
+      return true;
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err);
+      showToast(`Hosts konnten nicht gespeichert werden: ${message}`, 'error', 10000);
       return false;
     }
   };
@@ -437,7 +456,7 @@ export const App: React.FC = () => {
   /** `cwd` only takes effect for hosts with shell integration (the start directory is set by its bootstrap). */
   const openSSHTerminal = async (host: SSHHost, cwd?: string) => {
     const newSession: SSHSession = {
-      id: newSessionId('term'),
+      id: newSessionId('ssh'),
       type: 'ssh',
       host,
       connected: false,
@@ -699,6 +718,78 @@ export const App: React.FC = () => {
     scheduleReconnectAttempt(sessionId, 'Verbindung getrennt');
   };
 
+  // ── Several tabs at once ───────────────────────────────────────────────
+  /** Commits synchronously so TerminalView creates terminals and data listeners before backends emit output. */
+  const addTabs = (tabs: SSHSession[], activeId: string, place: 'first' | 'last') => {
+    flushSync(() => {
+      setSessions((prev) => (place === 'first' ? [...tabs, ...prev] : [...prev, ...tabs]));
+      setActiveSessionId(activeId);
+      setCurrentTab('terminal');
+      for (const { id, type } of tabs) if (type === 'ssh') startConnectJob(id, { phase: 'connecting' });
+    });
+  };
+
+  /** Connects a tab added with `addTabs`. False if that failed: it stays open and says why. */
+  const connectAddedTab = async (session: SSHSession, automatic: boolean): Promise<boolean> => {
+    const api = window.electronAPI;
+    try {
+      if (session.type === 'ssh') {
+        const job = connectJobsRef.current.get(session.id);
+        if (session.host && job) await connectTab(session, session.host, job, { automatic });
+        // Still there if the user has cancelled it.
+        if (connectJobsRef.current.get(session.id) === job) endConnectJob(session.id);
+        return true;
+      }
+      if (session.type === 'local') {
+        const { cols, rows } = terminalSize(session.id);
+        await api?.connectLocalTerm(session.id, cols, rows, { shellIntegration: loadTerminalSettings().shellIntegration });
+      } else if (session.serialConfig) {
+        await api?.connectSerial(session.id, session.serialConfig);
+      }
+      if (!sessionsRef.current.some((s) => s.id === session.id)) {
+        disconnectSessionBackend(session);
+        return true;
+      }
+      setSessions((prev) =>
+        prev.map((s) => (s.id === session.id ? { ...s, connected: true } : s))
+      );
+      return true;
+    } catch (err: unknown) {
+      if (!sessionsRef.current.some((s) => s.id === session.id)) return true;
+      const message = err instanceof Error ? err.message : String(err);
+      if (isLoginRequired(message)) {
+        waitForLogin(session.id);
+        return true;
+      }
+      endConnectJob(session.id);
+      terminalBridgeRef.current?.writeNotice(
+        session.id,
+        `${automatic ? 'Wiederherstellung' : 'Verbindung'} fehlgeschlagen: ${message} – „Neu verbinden“ für einen weiteren Versuch.`,
+        'error'
+      );
+      return false;
+    }
+  };
+
+  /** `automatic`: nobody has asked for these connections, so nobody is asked for a password (`SSHConnectOptions`). */
+  const connectAddedTabs = async (tabs: SSHSession[], automatic: boolean) => {
+    const results = await Promise.all(tabs.map((tab) => connectAddedTab(tab, automatic)));
+    const failed = results.filter((isDone) => !isDone).length;
+    if (failed === 0) return;
+    showToast(
+      `${failed === 1 ? '1 Sitzung konnte' : `${failed} Sitzungen konnten`} nicht verbunden werden. Der Grund steht im Terminal.`,
+      'warning'
+    );
+  };
+
+  /** Opens tabs the user has asked for and connects them all. `shown`: split view with them in its panes. */
+  const openTabs = (tabs: SSHSession[], shown?: Workspace) => {
+    if (tabs.length === 0 || !window.electronAPI) return;
+    addTabs(tabs, shown?.panes[shown.focused] ?? tabs[0].id, 'last');
+    if (shown) terminalBridgeRef.current?.showWorkspace(shown);
+    void connectAddedTabs(tabs, false);
+  };
+
   // ── Restore tabs of the last run ───────────────────────────────────────
   const restoreOpenSessions = async (loadedHosts: SSHHost[]) => {
     if (restoreStateRef.current !== 'pending') return;
@@ -710,21 +801,10 @@ export const App: React.FC = () => {
     let activeId: string | null = null;
     if (saved) {
       for (const [index, entry] of saved.sessions.entries()) {
-        if (!entry) continue;
-        const { title, titleLocked, neededUser } = entry;
-        const common = { connected: false, title, titleLocked, neededUser };
-        let session: SSHSession | null = null;
-        if (entry.type === 'local') {
-          session = { id: newSessionId('local'), type: 'local', ...common };
-        } else if (entry.type === 'serial' && entry.serialConfig) {
-          session = { id: newSessionId('serial'), type: 'serial', serialConfig: entry.serialConfig, ...common };
-        } else {
-          // Deleted hosts are skipped.
-          const host = loadedHosts.find((h) => h.id === entry.hostId);
-          if (host) session = { id: newSessionId('term'), type: 'ssh', host, ...common };
-        }
+        // Deleted hosts are skipped.
+        const session = entry && createSession(entry, newSessionId(entry.type), loadedHosts);
         if (!session) continue;
-        restored.push(session);
+        restored.push({ ...session, neededUser: entry.neededUser });
         if (entry.snapshotId) snapshotIds.set(session.id, entry.snapshotId);
         if (index === saved.activeIndex) activeId = session.id;
       }
@@ -744,67 +824,53 @@ export const App: React.FC = () => {
     restoreStateRef.current = 'done';
     if (restored.length === 0 || !api) return;
 
-    // Commit synchronously so TerminalView creates terminals and data listeners before backends emit output.
-    flushSync(() => {
-      setSessions((prev) => [...restored, ...prev]);
-      setActiveSessionId(activeId ?? restored[restored.length - 1].id);
-      setCurrentTab('terminal');
-      for (const { id, type } of restored) if (type === 'ssh') startConnectJob(id, { phase: 'connecting' });
-    });
+    addTabs(restored, activeId ?? restored[restored.length - 1].id, 'first');
     for (const [sessionId, content] of snapshots) {
       terminalBridgeRef.current?.writeSnapshot(sessionId, content);
       terminalBridgeRef.current?.writeNotice(sessionId, 'Inhalt der letzten Sitzung wiederhergestellt', 'info');
     }
+    await connectAddedTabs(restored, true);
+  };
 
-    let failed = 0;
-    await Promise.all(
-      restored.map(async (session) => {
-        const job = connectJobsRef.current.get(session.id);
-        try {
-          if (session.host && job) {
-            await connectTab(session, session.host, job, { automatic: true });
-            // Still there if the user has cancelled it.
-            if (connectJobsRef.current.get(session.id) === job) endConnectJob(session.id);
-            return;
-          }
-          if (session.type === 'local') {
-            const { cols, rows } = terminalSize(session.id);
-            await api.connectLocalTerm(session.id, cols, rows, { shellIntegration: settings.shellIntegration });
-          } else if (session.serialConfig) {
-            await api.connectSerial(session.id, session.serialConfig);
-          }
-          if (!sessionsRef.current.some((s) => s.id === session.id)) {
-            disconnectSessionBackend(session);
-            return;
-          }
-          setSessions((prev) =>
-            prev.map((s) => (s.id === session.id ? { ...s, connected: true } : s))
-          );
-        } catch (err: unknown) {
-          if (!sessionsRef.current.some((s) => s.id === session.id)) return;
-          const message = err instanceof Error ? err.message : String(err);
-          if (isLoginRequired(message)) {
-            waitForLogin(session.id);
-            return;
-          }
-          endConnectJob(session.id);
-          failed += 1;
-          terminalBridgeRef.current?.writeNotice(
-            session.id,
-            `Wiederherstellung fehlgeschlagen: ${message} – „Neu verbinden“ für einen weiteren Versuch.`,
-            'error'
-          );
-        }
-      })
-    );
-    if (failed > 0) {
+  // ── Tab groups ─────────────────────────────────────────────────────────
+  const handleOpenSavedWorkspace = (workspace: SavedWorkspace) => {
+    if (restoreStateRef.current === 'pending' && workspace.tabs.some(({ type }) => type === 'ssh')) {
+      showToast('Die Hosts sind noch nicht geladen. Öffne die Tab-Gruppe gleich noch einmal.', 'warning');
+      return;
+    }
+    const opened = workspace.tabs.map((tab) => createSession(tab, newSessionId(tab.type), hostsRef.current));
+    const skipped = new Set(workspace.tabs.filter((_, index) => !opened[index]).map(({ title }) => title));
+    if (skipped.size > 0) {
+      const names = quoteNames(Array.from(skipped));
       showToast(
-        failed === 1
-          ? '1 wiederhergestellte Sitzung konnte nicht verbunden werden.'
-          : `${failed} wiederhergestellte Sitzungen konnten nicht verbunden werden.`,
-        'warning'
+        skipped.size === 1
+          ? `${names} wurde nicht geöffnet, weil es den Host nicht mehr gibt.`
+          : `${names} wurden nicht geöffnet, weil es die Hosts nicht mehr gibt.`,
+        'warning',
+        8000
       );
     }
+    openTabs(
+      opened.filter((session) => session !== null),
+      arrangeSessions(workspace, opened.map((session) => session?.id ?? null))
+    );
+  };
+
+  const handleSavedWorkspaceConfirm = (request: SavedWorkspaceRequest, name: string): boolean => {
+    const content = captureWorkspace(sessionsRef.current, terminalBridgeRef.current?.getWorkspace() ?? null);
+    const edit = (change: Partial<SavedWorkspace>) => (workspace: SavedWorkspace) =>
+      'workspace' in request && workspace.id === request.workspace.id ? { ...workspace, ...change } : workspace;
+    const isSaved = updateWorkspaces((saved) => {
+      switch (request.action) {
+        case 'save': return [...saved, { id: newId('workspace'), name, ...content }];
+        case 'rename': return saved.map(edit({ name }));
+        case 'replace': return saved.map(edit(content));
+        case 'delete': return saved.filter(({ id }) => id !== request.workspace.id);
+      }
+    });
+    if (isSaved && request.action === 'save') showToast(`Tab-Gruppe „${name}“ gespeichert.`, 'success', 2500);
+    if (isSaved && request.action === 'replace') showToast(`Tab-Gruppe „${request.workspace.name}“ ersetzt.`, 'success', 2500);
+    return isSaved;
   };
 
   // Listen for serial port disconnection events (e.g. cable unplugged)
@@ -962,6 +1028,26 @@ export const App: React.FC = () => {
     setCurrentTab('sftp');
   };
 
+  const handleRunCommand = (hostIds: string[]) => {
+    setCommandRequest({ hostIds, nonce: Date.now() });
+    setCurrentTab('commands');
+  };
+
+  const handleConnectHosts = (targets: SSHHost[]) => {
+    openTabs(targets.map((host) => ({ id: newSessionId('ssh'), type: 'ssh', host, connected: false, title: hostName(host) })));
+  };
+
+  /** From the command palette, which is available everywhere. */
+  const handleMonitorCommand = () => {
+    if (!sessions.some(({ id, host }) => id === activeSessionId && host)) {
+      showToast('Den Server-Überblick gibt es nur für Tabs mit einer SSH-Verbindung. Öffne zuerst einen.', 'info');
+      return;
+    }
+    // On another page it is not visible, so it can only be meant to appear.
+    setIsMonitorOpen((prev) => currentTab !== 'terminal' || !prev);
+    setCurrentTab('terminal');
+  };
+
   const handleOpenSCP = (host: SSHHost) => {
     setScpPreselectedHost(host);
     setCurrentTab('scp');
@@ -1014,6 +1100,7 @@ export const App: React.FC = () => {
     terminal: 'Terminal',
     sftp: 'SFTP Dateimanager',
     scp: 'SCP Befehlsgenerator',
+    commands: 'Sammelbefehl',
     keys: 'SSH-Schlüsselverwaltung (~/.ssh)',
   };
 
@@ -1059,6 +1146,8 @@ export const App: React.FC = () => {
           </div>
           <div className="flex items-center gap-3 no-drag">
             <button
+              // The focus stays in the terminal, where the dialog gives it back to.
+              onMouseDown={(event) => event.preventDefault()}
               onClick={() => setIsAppearanceOpen(true)}
               className="p-1 rounded-lg hover:bg-zinc-800 text-zinc-400 hover:text-zinc-200 transition-colors no-drag cursor-pointer"
               title="Erscheinungsbild & Themes (⌘,)"
@@ -1067,6 +1156,7 @@ export const App: React.FC = () => {
               <Palette className="w-3.5 h-3.5" />
             </button>
             <button
+              onMouseDown={(event) => event.preventDefault()}
               onClick={() => setIsCommandPaletteOpen(true)}
               className="flex items-center gap-2 px-2.5 py-1 rounded-lg bg-zinc-800/80 hover:bg-zinc-700/80 border border-zinc-700/60 text-xs text-zinc-400 hover:text-zinc-200 transition-colors cursor-pointer"
               title="Befehlspalette öffnen (⌘K)"
@@ -1109,6 +1199,10 @@ export const App: React.FC = () => {
                 onOpenSFTP={handleOpenSFTP}
                 onOpenSCP={handleOpenSCP}
                 onImportSshConfig={handleImportSshConfig}
+                onOpenBackup={() => setIsBackupOpen(true)}
+                onSaveHosts={handleSaveHosts}
+                onConnectHosts={handleConnectHosts}
+                onRunCommand={handleRunCommand}
                 onOpenSerialModal={() => setIsSerialModalOpen(true)}
                 tunnels={tunnels}
                 onStartTunnel={handleStartTunnel}
@@ -1132,6 +1226,9 @@ export const App: React.FC = () => {
                 hosts={hosts}
                 onNewSessionFromHost={handleConnectTerminal}
                 onNewLocalSession={handleConnectLocalTerminal}
+                savedWorkspaces={savedWorkspaces}
+                onOpenSavedWorkspace={handleOpenSavedWorkspace}
+                onSavedWorkspaceRequest={setWorkspaceRequest}
                 onOpenNewHostModal={() => openNewHostModal(true)}
                 onOpenSerialConnectModal={() => setIsSerialModalOpen(true)}
                 onOpenSFTPForHost={handleOpenSFTP}
@@ -1139,10 +1236,13 @@ export const App: React.FC = () => {
                 onCancelConnect={handleCancelConnect}
                 terminalBridgeRef={terminalBridgeRef}
                 isVisible={currentTab === 'terminal'}
-                isCovered={!!loginDialog}
+                isCovered={isDialogOpen || !!loginDialog}
                 terminalTheme={terminalTheme}
                 onOpenAppearance={() => setIsAppearanceOpen(true)}
                 onShowTerminal={() => setCurrentTab('terminal')}
+                isMonitorOpen={isMonitorOpen}
+                onToggleMonitor={toggleMonitor}
+                withCredentials={withCredentials}
               />
             </ErrorBoundary>
           </div>
@@ -1179,6 +1279,18 @@ export const App: React.FC = () => {
             </ErrorBoundary>
           </div>
 
+          <div className={currentTab === 'commands' ? 'h-full w-full' : 'hidden'}>
+            <ErrorBoundary area="Sammelbefehl">
+              <HostCommandRunner
+                hosts={hosts}
+                isActive={currentTab === 'commands'}
+                request={commandRequest}
+                withCredentials={withCredentials}
+                onShowToast={showToast}
+              />
+            </ErrorBoundary>
+          </div>
+
           <div className={currentTab === 'keys' ? 'h-full w-full overflow-y-auto' : 'hidden'}>
             <ErrorBoundary area="SSH-Schlüsselverwaltung">
               <KeyManager
@@ -1187,6 +1299,9 @@ export const App: React.FC = () => {
                 onGenerateKey={handleGenerateKey}
                 onDeleteKey={handleDeleteKey}
                 onOpenFinder={handleOpenFinder}
+                hosts={hosts}
+                onSaveHost={handleSaveHost}
+                withCredentials={withCredentials}
               />
             </ErrorBoundary>
           </div>
@@ -1196,10 +1311,11 @@ export const App: React.FC = () => {
         {(() => {
           const activeSession = sessions.find((s) => s.id === activeSessionId);
           return (
-            <footer className="h-6 shrink-0 bg-zinc-900 border-t border-zinc-800 flex items-center justify-between px-3 text-[11px] font-mono text-zinc-400 select-none">
-              <div className="flex items-center gap-2.5 truncate max-w-[65%]">
+            <footer className="h-6 shrink-0 bg-zinc-900 border-t border-zinc-800 flex items-center gap-4 px-3 text-[11px] font-mono text-zinc-400 select-none">
+              {/* Gives way first: what is cut off here is also in the tab. */}
+              <div className="flex-1 min-w-0 overflow-hidden whitespace-nowrap">
                 {activeSession ? (
-                  <div className="flex items-center gap-2 truncate">
+                  <div className="flex items-center gap-2 min-w-0">
                     <span
                       className={`w-2 h-2 rounded-full shrink-0 ${
                         activeSession.connected ? 'bg-emerald-500' : connectionStates[activeSession.id] ? 'bg-amber-400' : 'bg-red-500'
@@ -1215,15 +1331,18 @@ export const App: React.FC = () => {
                       )}
                     </span>
                     <span className="text-zinc-600">&bull;</span>
-                    <span className="text-zinc-300 truncate">{activeSession.title}</span>
+                    <span className="text-zinc-300 truncate" title={activeSession.title}>{activeSession.title}</span>
                     {activeSession.host && (
                       <>
                         <span className="text-zinc-600">&bull;</span>
-                        <span className="text-zinc-400 truncate">
+                        <span
+                          className="text-zinc-400 truncate"
+                          title={`${activeSession.host.username}@${activeSession.host.hostname}:${activeSession.host.port}`}
+                        >
                           {activeSession.host.username}@{activeSession.host.hostname}:{activeSession.host.port}
                         </span>
-                        <span className="text-zinc-600">&bull;</span>
-                        <span className="text-blue-400 shrink-0">
+                        <span className="text-zinc-600 max-[1100px]:hidden">&bull;</span>
+                        <span className="text-blue-400 shrink-0 max-[1100px]:hidden">
                           {activeSession.host.authType === 'key' ? 'Key-Auth' : 'Passwort'}
                         </span>
                       </>
@@ -1254,6 +1373,11 @@ export const App: React.FC = () => {
                     <span className="text-zinc-700">|</span>
                   </>
                 )}
+                <SystemLoadIndicator
+                  session={currentTab === 'terminal' ? activeSession ?? null : null}
+                  onToggleMonitor={currentTab === 'terminal' && activeSession?.host ? toggleMonitor : undefined}
+                />
+                <span className="text-zinc-700">|</span>
                 {/* In a small window the session on the left needs the space. */}
                 {currentTab === 'terminal' && activeSession && (
                   <span className="flex items-center gap-3 max-[1100px]:hidden">
@@ -1297,6 +1421,11 @@ export const App: React.FC = () => {
           onSelectTab={setCurrentTab}
           activeSessions={sessions}
           onSelectSession={setActiveSessionId}
+          savedWorkspaces={savedWorkspaces}
+          onOpenSavedWorkspace={handleOpenSavedWorkspace}
+          onSaveWorkspace={() => setWorkspaceRequest({ action: 'save' })}
+          onToggleMonitor={handleMonitorCommand}
+          onOpenBackup={() => setIsBackupOpen(true)}
           onOpenAppearance={() => setIsAppearanceOpen(true)}
           appThemeId={appearance.appTheme}
           onSetAppTheme={(id) => {
@@ -1313,6 +1442,30 @@ export const App: React.FC = () => {
           appearance={appearance}
           onChange={updateAppearance}
           onClose={() => setIsAppearanceOpen(false)}
+        />
+      </ErrorBoundary>
+
+      {/* Name of a tab group, or whether it may be replaced or deleted */}
+      <ErrorBoundary area="Tab-Gruppen" variant="overlay">
+        {workspaceRequest && (
+          <SavedWorkspaceDialog
+            request={workspaceRequest}
+            workspaces={savedWorkspaces}
+            openTabCount={sessions.length}
+            onConfirm={handleSavedWorkspaceConfirm}
+            onClose={() => setWorkspaceRequest(null)}
+          />
+        )}
+      </ErrorBoundary>
+
+      {/* Export and import of hosts and settings */}
+      <ErrorBoundary area="Sicherung" variant="overlay">
+        <BackupModal
+          isOpen={isBackupOpen}
+          hosts={hosts}
+          onClose={() => setIsBackupOpen(false)}
+          onHostsImported={setHosts}
+          onShowToast={showToast}
         />
       </ErrorBoundary>
 

@@ -18,15 +18,16 @@ interface BannerProps {
 }
 
 const Banner: React.FC<BannerProps> = ({ className, text, hint, isBusy, children }) => (
-  <div className={`shrink-0 px-3 py-1.5 border-b flex items-center justify-between gap-2 text-xs ${className}`}>
-    <div className="min-w-0">
+  // In a narrow pane the buttons go below the text.
+  <div className={`shrink-0 px-3 py-1.5 border-b flex flex-wrap items-center gap-x-2 gap-y-1.5 text-xs ${className}`}>
+    <div className="flex-1 basis-32 min-w-0">
       <div className="flex items-center gap-1.5">
         {isBusy && <RefreshCw className="w-3 h-3 shrink-0 animate-spin" />}
         <span className="truncate" title={text}>{text}</span>
       </div>
       {hint && <p role="status" className="mt-0.5 text-zinc-400">{hint}</p>}
     </div>
-    <div className="flex items-center gap-1.5 shrink-0">{children}</div>
+    <div className="flex flex-wrap items-center gap-1.5">{children}</div>
   </div>
 );
 

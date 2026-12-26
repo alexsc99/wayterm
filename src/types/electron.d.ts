@@ -17,6 +17,9 @@ import {
   LoginReply,
   TunnelState,
 } from './index';
+import type { BackupApplyOptions, BackupExportOptions, BackupPreview, BackupResult } from './backup';
+import type { HostCommandRequest, HostCommandResult } from './hostCommand';
+import type { ContainerAction, ContainerEngine, ContainerList, ServerStatus, SystemLoad } from './monitor';
 
 declare global {
   interface Window {
@@ -25,8 +28,18 @@ declare global {
       getHosts: () => Promise<SSHHost[]>;
       migrateHosts: (hosts: SSHHost[]) => Promise<SSHHost[]>;
       saveHost: (host: SSHHost) => Promise<SSHHost[]>;
+      /** All of them or, if it fails, none. */
+      saveHosts: (hosts: SSHHost[]) => Promise<SSHHost[]>;
       deleteHost: (id: string) => Promise<SSHHost[]>;
       getSSHConfigHosts: () => Promise<SSHConfigHost[]>;
+
+      // Backup of hosts and settings
+      /** Asks for the place of the file. Null if the user has cancelled. */
+      exportBackup: (options: BackupExportOptions) => Promise<{ filePath: string; hostCount: number } | null>;
+      /** Asks for the file. Null if the user has cancelled. */
+      openBackup: () => Promise<BackupPreview | null>;
+      /** Takes over the hosts of the opened file; the settings are up to the renderer. */
+      applyBackup: (options: BackupApplyOptions) => Promise<BackupResult>;
 
       // Keys
       listKeys: () => Promise<SSHKeyFile[]>;
@@ -37,7 +50,10 @@ declare global {
         passphrase?: string;
       }) => Promise<SSHKeyFile>;
       deleteKey: (keyPath: string) => Promise<boolean>;
+      /** Without a path: the folder ~/.ssh. False if the file does not exist. */
       openInFinder: (filePath?: string) => Promise<boolean>;
+      /** Adds a public key to `authorized_keys` of the account. `present`: it was there already. `cancelHostCommand(runId)` ends the login. */
+      deployKey: (host: SSHHost, publicKey: string, runId: string) => Promise<'added' | 'present'>;
       // Local Terminal (PTY)
       connectLocalTerm: (
         sessionId: string,
@@ -69,6 +85,19 @@ declare global {
       onSSHClosed: (callback: (data: { sessionId: string; exitCode?: number }) => void) => () => void;
       /** Something to do or to know while the connection is being established. */
       onSSHHint: (callback: (data: { sessionId: string; text: string }) => void) => () => void;
+
+      // Servers without a terminal. All of them reject like `connectSSH` if the login fails (`withCredentials`).
+      /** Logs in and out again. `cancelHostCommand(runId)` ends it. */
+      testLogin: (host: SSHHost, runId: string) => Promise<void>;
+      runHostCommand: (host: SSHHost, request: HostCommandRequest) => Promise<HostCommandResult>;
+      cancelHostCommand: (runId: string) => void;
+      /** For the status bar: never asks the user for anything (`isLoginRequired`). */
+      getServerLoad: (host: SSHHost) => Promise<SystemLoad>;
+      /** `automatic`: not asked for by the user, see `SSHConnectOptions`. */
+      getServerStatus: (host: SSHHost, options: { automatic: boolean }) => Promise<ServerStatus>;
+      listContainers: (host: SSHHost, options: { automatic: boolean }) => Promise<ContainerList>;
+      getContainerLogs: (host: SSHHost, engine: ContainerEngine, containerId: string, lines: number) => Promise<string>;
+      runContainerAction: (host: SSHHost, engine: ContainerEngine, containerId: string, action: ContainerAction) => Promise<void>;
 
       // Questions of servers during a login
       /** All open dialogs, after every change. */
@@ -110,6 +139,8 @@ declare global {
       mkdirSFTP: (host: SSHHost, remotePath: string) => Promise<void>;
       deleteFileSFTP: (host: SSHHost, remotePath: string) => Promise<void>;
       deleteDirSFTP: (host: SSHHost, remotePath: string) => Promise<void>;
+      /** `mode`: the permission bits, e.g. `0o644`. `recursive` also changes everything inside of folders. */
+      chmodSFTP: (host: SSHHost, remotePaths: string[], mode: number, recursive: boolean) => Promise<void>;
       renameSFTP: (host: SSHHost, oldPath: string, newPath: string) => Promise<void>;
       readFileSFTP: (host: SSHHost, remotePath: string) => Promise<RemoteTextFile>;
       writeFileSFTP: (host: SSHHost, remotePath: string, content: string) => Promise<void>;
@@ -126,9 +157,20 @@ declare global {
       findExistingLocal: (directory: string, names: string[]) => Promise<string[]>;
       /** Path of a file dropped from the Finder; empty for files that do not exist on disk. */
       getPathForFile: (file: File) => string;
+      /** Hands a drag that has just begun over to macOS, with files of this Mac. */
+      startFileDrag: (paths: string[]) => void;
+      /** Why the last drag has not begun. */
+      onFileDragFailed: (callback: (message: string) => void) => () => void;
+      /**
+       * Downloads into a temporary folder, for `startFileDrag`. Reports progress like a download. `skipped`: entries
+       * of folders that had to be left out.
+       */
+      prepareFileDrag: (host: SSHHost, remotePaths: string[], transferId: string) => Promise<{ files: string[]; skipped: string[] }>;
 
       // System
       getSystemInfo: () => Promise<{ platform: string; arch: string }>;
+      /** Load of this Mac. */
+      getLocalLoad: () => Promise<SystemLoad>;
       /** Aligns the native window theme and background with the app theme. */
       setWindowAppearance: (appearance: { mode: 'dark' | 'light'; backgroundColor: string }) => void;
       /** Shows, restores and focuses the window (e.g. after a notification click). */

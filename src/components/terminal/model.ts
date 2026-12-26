@@ -15,6 +15,10 @@ export interface TerminalBridge {
   writeSnapshot: (sessionId: string, data: string) => void;
   /** Working directory last reported by the shell (OSC 7). */
   getCwd: (sessionId: string) => string | null;
+  /** The split view with the tabs in its panes. */
+  getWorkspace: () => Workspace;
+  /** Shows tabs that are open already in this split view. */
+  showWorkspace: (workspace: Workspace) => void;
 }
 
 /** Live facts the shell reported about a session. */

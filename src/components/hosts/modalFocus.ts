@@ -1,0 +1,42 @@
+import { useEffect, useRef, type KeyboardEvent, type RefObject } from 'react';
+
+/**
+ * Focus for dialogs the user opens: it goes to the element marked with `data-initial-focus` (`select`: with its text
+ * selected), and at the end back to where it was. The ref belongs around the dialog, which must not use `autoFocus`:
+ * the former place would be lost.
+ */
+export function useModalFocus(isOpen: boolean): RefObject<HTMLDivElement> {
+  const wrapperRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    if (!isOpen) return;
+    const formerFocus = document.activeElement;
+    const first = wrapperRef.current?.querySelector<HTMLElement>('[data-initial-focus]');
+    first?.focus();
+    if (first instanceof HTMLInputElement && first.dataset.initialFocus === 'select') first.select();
+    return () => {
+      // Somewhere else by now, e.g. in the terminal that was opened for a new host or in a login dialog.
+      if (document.activeElement !== document.body) return;
+      if (formerFocus instanceof HTMLElement && formerFocus.isConnected) formerFocus.focus();
+    };
+  }, [isOpen]);
+
+  return wrapperRef;
+}
+
+/** Keys of a dialog: Escape closes it, Tab goes round in it, and no shortcut of the window behind it works. */
+export function handleModalKeys(event: KeyboardEvent<HTMLElement>, onClose: () => void): void {
+  event.stopPropagation();
+  if (event.key === 'Escape') {
+    event.preventDefault();
+    onClose();
+  }
+  if (event.key !== 'Tab') return;
+  const controls = event.currentTarget.querySelectorAll<HTMLElement>('button:enabled, input:enabled, select:enabled, textarea:enabled');
+  const [first, last] = [controls[0], controls[controls.length - 1]];
+  const isLeaving = event.shiftKey ? event.target === first || event.target === event.currentTarget : event.target === last;
+  // While a dialog works all its controls can be disabled. Tab stays in it even then.
+  if (!isLeaving && first) return;
+  event.preventDefault();
+  (event.shiftKey ? last : first)?.focus();
+}

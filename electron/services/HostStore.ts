@@ -4,7 +4,10 @@ import os from 'os';
 import crypto from 'crypto';
 import { app, dialog, safeStorage } from 'electron';
 import { PortForward, PortForwardType, SSHConfigHost, SSHHost } from '../../src/types';
+import { HOST_COLORS } from '../../src/utils/hostGroups';
 import { UNSAFE_VALUE } from './proxyCommand';
+
+const MAX_GROUP_LENGTH = 60;
 
 const FORWARD_TYPES: readonly PortForwardType[] = ['local', 'remote', 'dynamic'];
 
@@ -103,7 +106,8 @@ export class HostStore {
     }
   }
 
-  private sanitizeHost(raw: Record<string, unknown>, fallbackHostname: string = ''): SSHHost | null {
+  /** Only what a host may have, with everything invalid left out. Null if there is no address. */
+  public sanitizeHost(raw: Record<string, unknown>, fallbackHostname: string = ''): SSHHost | null {
     const hostname = typeof raw.hostname === 'string' && raw.hostname.trim()
       ? raw.hostname.trim()
       : fallbackHostname;
@@ -131,6 +135,10 @@ export class HostStore {
     const jumpHostId = typeof raw.jumpHostId === 'string' ? raw.jumpHostId.trim() : '';
     const proxyCommand = typeof raw.proxyCommand === 'string' ? raw.proxyCommand.trim() : '';
     const portForwards = sanitizePortForwards(raw.portForwards);
+    const group = typeof raw.group === 'string' ? raw.group.replace(/\s+/g, ' ').trim().slice(0, MAX_GROUP_LENGTH).trim() : '';
+    const color = HOST_COLORS.find((candidate) => candidate === raw.color);
+    // It is typed into a shell, where a control character would act as a key press.
+    const startupCommand = typeof raw.startupCommand === 'string' ? raw.startupCommand.replace(/\p{Cc}+/gu, ' ').trim() : '';
 
     return {
       id,
@@ -148,6 +156,11 @@ export class HostStore {
       ...(raw.agentForwarding === true ? { agentForwarding: true } : {}),
       ...(raw.shellIntegration === true ? { shellIntegration: true } : {}),
       ...(portForwards.length > 0 ? { portForwards } : {}),
+      ...(group ? { group } : {}),
+      ...(color ? { color } : {}),
+      ...(raw.favorite === true ? { favorite: true } : {}),
+      ...(raw.isProduction === true ? { isProduction: true } : {}),
+      ...(startupCommand ? { startupCommand } : {}),
     };
   }
 
@@ -281,6 +294,21 @@ export class HostStore {
       console.error('Failed to save host to disk:', err);
       throw err;
     }
+  }
+
+  /** Saves several hosts with one write, so that either all of them are changed or none. */
+  public saveHosts(changed: SSHHost[]): SSHHost[] {
+    if (!Array.isArray(changed)) throw new Error('Die Hostdaten haben ein ungültiges Format.');
+    const hosts = this.getHosts();
+    for (const raw of changed) {
+      const host = raw && typeof raw === 'object' ? this.sanitizeHost(raw as unknown as Record<string, unknown>) : null;
+      if (!host) throw new Error('Die Hostdaten enthalten einen ungültigen Host. Es wurde nichts gespeichert.');
+      const index = hosts.findIndex(({ id }) => id === host.id);
+      if (index >= 0) hosts[index] = host;
+      else hosts.push(host);
+    }
+    if (changed.length > 0) this.persistHosts(hosts);
+    return hosts;
   }
 
   public deleteHost(id: string): SSHHost[] {

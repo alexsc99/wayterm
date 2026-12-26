@@ -1,11 +1,13 @@
 import { ClientChannel } from 'ssh2';
 import { BrowserWindow } from 'electron';
 import { SSHConnectOptions, SSHConnectResult, SSHHost } from '../../src/types';
+import { startupLine } from '../../src/utils/startupCommand';
 import { FlowController } from './FlowControl';
 import { sessionLog } from './SessionLogService';
 import { isRefusedChannel } from './SshConnection';
 import { SshLink, SshLinks } from './SshLinks';
 import { remoteBootstrapCommand } from './shellIntegration';
+import { StartupCommand } from './StartupCommand';
 
 // Missing in the type definitions.
 declare module 'ssh2' {
@@ -24,6 +26,8 @@ interface ActiveSession {
   flush: () => void;
   closed: boolean;
   flow: FlowController;
+  /** Everything that goes to the shell passes it. */
+  startup?: StartupCommand;
   /** Exit status once the shell has ended by itself, undefined after a lost connection. */
   exitCode: () => number | undefined;
 }
@@ -54,6 +58,7 @@ export class SSHService {
     this.pendingDimensions.delete(sessionId);
     if (session.closed) return;
     session.closed = true;
+    session.startup?.stop();
 
     // Flush any pending buffered data before closing
     session.flush();
@@ -118,6 +123,7 @@ export class SSHService {
 
     try {
       let exitCode: number | undefined;
+      let hasExited = false;
       let forwardsAgent = host.agentForwarding === true;
       let notice: string | undefined;
       const { link, session: stream } = await this.links.openSession<ClientChannel>(
@@ -144,6 +150,8 @@ export class SSHService {
               // Attached right away: a shell that ends at once may already have sent its status.
               channel?.once('exit', (code: number | null) => {
                 exitCode = code ?? undefined;
+                hasExited = true;
+                session?.startup?.stop();
               });
               done(error, channel);
             };
@@ -190,6 +198,10 @@ export class SSHService {
           }
         },
       };
+      const command = startupLine(host.startupCommand);
+      if (command && !hasExited) {
+        active.startup = new StartupCommand(command, host.shellIntegration === true, (data) => this.send(active, data));
+      }
       session = active;
       this.sessions.set(sessionId, active);
       sessionLog.start(sessionId, `${host.username}@${host.label || host.hostname}`);
@@ -209,6 +221,7 @@ export class SSHService {
       // Micro-batched binary buffer stream to renderer
       stream.on('data', (chunk: Buffer) => {
         if (active.closed) return;
+        active.startup?.watch(chunk);
         active.buffer.push(chunk);
         active.bufferedBytes += chunk.length;
         if (active.bufferedBytes >= MAX_BUFFER_BYTES) {
@@ -238,12 +251,17 @@ export class SSHService {
 
   public write(sessionId: string, data: string | Uint8Array): void {
     const session = this.sessions.get(sessionId);
-    if (session && !session.closed && session.stream && session.stream.writable) {
-      try {
-        session.stream.write(data);
-      } catch {
-        // Safe write: catch any write errors (e.g. socket closed / EPIPE)
-      }
+    if (!session) return;
+    if (session.startup) session.startup.write(data);
+    else this.send(session, data);
+  }
+
+  private send({ closed, stream }: ActiveSession, data: string | Uint8Array): void {
+    if (closed || !stream.writable) return;
+    try {
+      stream.write(data);
+    } catch {
+      // Safe write: catch any write errors (e.g. socket closed / EPIPE)
     }
   }
 

@@ -2,6 +2,7 @@ import fs from 'fs';
 import os from 'os';
 import path from 'path';
 import { afterEach, beforeEach, expect, it, onTestFinished, vi } from 'vitest';
+import type { Socket } from 'net';
 import type { ServerChannel, Session } from 'ssh2';
 import { ConnectionPool } from '../electron/services/sftp/ConnectionPool';
 import { SFTPService } from '../electron/services/SFTPService';
@@ -9,8 +10,9 @@ import { SSHService } from '../electron/services/SSHService';
 import type { SshLink, SshLinks } from '../electron/services/SshLinks';
 import type { LoginDialogState, SSHHost } from '../src/types';
 import { LOGIN_REJECTED, LOGIN_REQUIRED } from '../src/utils/credentials';
+import { TRANSFER_CANCELLED } from '../src/utils/transferNotice';
 import { testLinks } from './helpers/links';
-import { allowForwarding, hasSftpServer, recordingWindow, secondFactor, sftpSession, shellSession, startSshServer, testHost } from './helpers/sshTestServer';
+import { allowForwarding, hasSftpServer, recordingWindow, secondFactor, sftpSession, shellSession, socketOf, startSshServer, testHost } from './helpers/sshTestServer';
 
 vi.mock('electron', () => ({}));
 delete process.env.SSH_AUTH_SOCK;
@@ -240,6 +242,32 @@ const scpOnly = (receive: (channel: ServerChannel) => void) => (session: Session
     receive(channel);
   });
 };
+
+it.each([
+  { mode: 'SFTP', session: sftpSession, skip: !hasSftpServer },
+  { mode: 'SCP', session: shellSession, skip: false },
+])('cancels a $mode transfer at once if the server does not answer any more', async ({ session, skip }) => {
+  if (skip) return;
+  const sockets: Socket[] = [];
+  const server = await startSshServer({ session: session(dir), onClient: (client) => sockets.push(socketOf(client)) });
+  onTestFinished(server.stop);
+  const host = testHost(server.port);
+  await files.listDirectory(host, dir);
+  // What the client sends is not read any more.
+  for (const socket of sockets) socket.pause();
+  const { window } = recordingWindow();
+  for (const start of [
+    () => files.downloadFile(host, big, path.join(dir, 'neu.bin'), 'frozen', window),
+    () => files.uploadFile(host, big, path.join(dir, 'neu.bin'), 'frozen', window),
+  ]) {
+    const transfer = start();
+    transfer.catch(() => {});
+    await later(100);
+    files.cancelTransfer('frozen');
+    expect(await Promise.race([transfer.catch((error: Error) => error.message), later(1000).then(() => 'waits')])).toBe(TRANSFER_CANCELLED);
+  }
+  expect(fs.existsSync(path.join(dir, 'neu.bin'))).toBe(false);
+});
 
 it('cancels an SCP upload that waits for the server', async () => {
   const host = await start(scpOnly(() => {}));

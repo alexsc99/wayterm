@@ -6,6 +6,8 @@ import { SSHSession, SSHHost, CommandSnippet } from '../types';
 import { extractSnippetVariables, loadSnippets, saveSnippets, type SnippetVariable } from '../utils/snippets';
 import { loadHighlightRules, saveHighlightRules, type HighlightRule } from '../utils/highlightRules';
 import { formatDuration, showDesktopNotification } from '../utils/desktopNotification';
+import { currentHost, productionNames } from '../utils/hostMarks';
+import type { SavedWorkspace } from '../utils/savedWorkspaces';
 import { TerminalSettingsPopover } from './TerminalSettingsPopover';
 import { TerminalSnippetsPopover } from './TerminalSnippetsPopover';
 import { TerminalContextMenu } from './TerminalContextMenu';
@@ -17,6 +19,7 @@ import type { FinishedCommand } from './terminal/shellIntegration';
 import { TerminalTabBar } from './terminal/TerminalTabBar';
 import { TerminalToolbar } from './terminal/TerminalToolbar';
 import { NewSessionMenu } from './terminal/NewSessionMenu';
+import { SavedWorkspacesMenu, type SavedWorkspaceRequest } from './terminal/SavedWorkspacesMenu';
 import { TerminalSearchOverlay } from './terminal/TerminalSearchOverlay';
 import { SessionPane } from './terminal/SessionPane';
 import { EmptyPane, PaneHeader, SplitDivider } from './terminal/SplitPanes';
@@ -30,6 +33,9 @@ import { useAnchoredMenu } from '../hooks/useAnchoredMenu';
 import { useTerminalClipboard } from '../hooks/useTerminalClipboard';
 import { useTerminalInstances } from '../hooks/useTerminalInstances';
 import { useTerminalShortcuts } from '../hooks/useTerminalShortcuts';
+import type { WithCredentials } from '../hooks/useLoginDialogs';
+import { SETTINGS_IMPORTED_EVENT } from '../utils/settingsImport';
+import { ServerMonitorPanel } from './monitor/ServerMonitorPanel';
 
 /** Minimum gap between two notifications of the same highlight trigger in one session. */
 const TRIGGER_COOLDOWN_MS = 10_000;
@@ -54,6 +60,9 @@ interface TerminalViewProps {
   hosts: SSHHost[];
   onNewSessionFromHost: (host: SSHHost) => void;
   onNewLocalSession: () => void;
+  savedWorkspaces: SavedWorkspace[];
+  onOpenSavedWorkspace: (workspace: SavedWorkspace) => void;
+  onSavedWorkspaceRequest: (request: SavedWorkspaceRequest) => void;
   onOpenNewHostModal?: () => void;
   onOpenSerialConnectModal?: () => void;
   /** `path`: remote working directory reported by the shell. */
@@ -69,6 +78,10 @@ interface TerminalViewProps {
   onOpenAppearance?: () => void;
   /** Brings the terminal view to the front (notification click). */
   onShowTerminal?: () => void;
+  /** Overview of the server next to its terminal. */
+  isMonitorOpen: boolean;
+  onToggleMonitor: () => void;
+  withCredentials: WithCredentials;
 }
 
 export const TerminalView: React.FC<TerminalViewProps> = ({
@@ -84,6 +97,9 @@ export const TerminalView: React.FC<TerminalViewProps> = ({
   hosts,
   onNewSessionFromHost,
   onNewLocalSession,
+  savedWorkspaces,
+  onOpenSavedWorkspace,
+  onSavedWorkspaceRequest,
   onOpenNewHostModal,
   onOpenSerialConnectModal,
   onOpenSFTPForHost,
@@ -95,6 +111,9 @@ export const TerminalView: React.FC<TerminalViewProps> = ({
   terminalTheme,
   onOpenAppearance,
   onShowTerminal,
+  isMonitorOpen,
+  onToggleMonitor,
+  withCredentials,
 }) => {
   const containerRefs = useRef<Map<string, HTMLDivElement>>(new Map());
   const terminalInstances = useRef<Map<string, TerminalInstance>>(new Map());
@@ -130,6 +149,7 @@ export const TerminalView: React.FC<TerminalViewProps> = ({
     assignSessionToPane,
     focusPane,
     swapPanes,
+    showWorkspace,
     scheduleFit,
     surfaceRef,
     dividers,
@@ -185,7 +205,15 @@ export const TerminalView: React.FC<TerminalViewProps> = ({
     toggleCaseSensitive,
     toggleWholeWord,
   } = useTerminalSearch({ activeSessionIdRef, searchAddonsRef, terminalInstances });
-  const { menuAnchor, setMenuAnchor, menuRef, menuPosition } = useAnchoredMenu(rootContainerRef);
+  /** After a menu the keys go to the terminal again. In an empty pane they stay with the button that has opened it. */
+  const focusPaneOrTrigger = (trigger: HTMLElement) => {
+    const { panes, focused } = workspaceRef.current;
+    const term = terminalInstances.current.get(panes[focused] ?? '')?.term;
+    if (term) term.focus();
+    else trigger.focus();
+  };
+  const { menuAnchor, setMenuAnchor, leaveMenu, menuRef, menuPosition } = useAnchoredMenu(rootContainerRef, focusPaneOrTrigger);
+  const workspacesMenu = useAnchoredMenu(rootContainerRef, focusPaneOrTrigger);
   const { copiedBadgeVisible, copyTextToClipboard, readTextFromClipboard } = useTerminalClipboard();
 
   // Snippets, Broadcast, Settings Popover, Context Menu, Multiline Paste, Tab Activity
@@ -194,6 +222,8 @@ export const TerminalView: React.FC<TerminalViewProps> = ({
   const [isSettingsOpen, setIsSettingsOpen] = useState(false);
   const [isSnippetsOpen, setIsSnippetsOpen] = useState(false);
   const [isBroadcastOpen, setIsBroadcastOpen] = useState(false);
+  const isPopoverOpenRef = useRef(false);
+  isPopoverOpenRef.current = isSettingsOpen || isSnippetsOpen || isBroadcastOpen;
   // Sessions mirroring each other's input; active with at least two members.
   const [broadcastIds, setBroadcastIds] = useState<Set<string>>(() => new Set());
   const broadcastIdsRef = useRef(broadcastIds);
@@ -209,6 +239,15 @@ export const TerminalView: React.FC<TerminalViewProps> = ({
   const [isCommandEditorOpen, setIsCommandEditorOpen] = useState(false);
   const [commandEditorFocus, setCommandEditorFocus] = useState(0);
   const triggerTimesRef = useRef<Map<string, number>>(new Map());
+
+  useEffect(() => {
+    const reload = () => {
+      setSnippets(loadSnippets());
+      setHighlightRules(loadHighlightRules());
+    };
+    window.addEventListener(SETTINGS_IMPORTED_EVENT, reload);
+    return () => window.removeEventListener(SETTINGS_IMPORTED_EVENT, reload);
+  }, []);
 
   // Forget broadcast membership and shell facts of closed sessions.
   useEffect(() => {
@@ -285,9 +324,16 @@ export const TerminalView: React.FC<TerminalViewProps> = ({
     sendInputToSession(originSession, data);
   };
 
+  /** Names of the production servers that get what is typed or pasted into this session. */
+  const productionTargets = (sessionId: string) => {
+    const isMirrored = broadcastIds.size > 1 && broadcastIds.has(sessionId);
+    return productionNames(sessions.filter(({ id }) => (isMirrored ? broadcastIds.has(id) : id === sessionId)), hosts);
+  };
+
   const pasteWithGuard = (sessionId: string, text: string) => {
     if (!text) return;
-    if (settingsRef.current.confirmMultilinePaste && /[\r\n]/.test(text)) {
+    const isGuarded = settingsRef.current.confirmMultilinePaste || productionTargets(sessionId).length > 0;
+    if (isGuarded && /[\r\n]/.test(text)) {
       setPendingPaste({ sessionId, text });
       return;
     }
@@ -364,6 +410,28 @@ export const TerminalView: React.FC<TerminalViewProps> = ({
   const focusActiveTerminal = () => {
     const activeId = activeSessionIdRef.current;
     if (activeId) terminalInstances.current.get(activeId)?.term.focus();
+  };
+
+  const hidePopovers = () => {
+    setIsSettingsOpen(false);
+    setIsSnippetsOpen(false);
+    setIsBroadcastOpen(false);
+  };
+
+  const closePopovers = () => {
+    if (!isPopoverOpenRef.current) return;
+    hidePopovers();
+    focusActiveTerminal();
+  };
+
+  const togglePopover = (isOpen: boolean, setIsOpen: (isOpen: boolean) => void) => {
+    if (isOpen) {
+      closePopovers();
+      return;
+    }
+    // The focus stays on the button, so that Escape closes the popover and does not go to the shell.
+    hidePopovers();
+    setIsOpen(true);
   };
 
   const switchSessionByKey = (event: KeyboardEvent) => {
@@ -491,6 +559,7 @@ export const TerminalView: React.FC<TerminalViewProps> = ({
   useEffect(() => {
     if (!isVisible) {
       setMenuAnchor(null);
+      workspacesMenu.setMenuAnchor(null);
       cancelRename();
     }
   }, [isVisible]);
@@ -504,7 +573,7 @@ export const TerminalView: React.FC<TerminalViewProps> = ({
     settings,
     terminalTheme,
     renamingId,
-    menuAnchor,
+    menuAnchor: menuAnchor ?? workspacesMenu.menuAnchor,
     terminalBridgeRef,
     containerRefs,
     terminalInstances,
@@ -538,6 +607,7 @@ export const TerminalView: React.FC<TerminalViewProps> = ({
     onCommandFinished: handleCommandFinished,
     highlightRules,
     onHighlightTrigger: handleHighlightTrigger,
+    showWorkspace,
     jumpToPrompt,
     copyLastOutput,
     sendPassword,
@@ -548,11 +618,7 @@ export const TerminalView: React.FC<TerminalViewProps> = ({
     switchSessionByKey,
     isSearchOpenRef,
     closeSearchOverlay,
-    closePopovers: () => {
-      setIsSettingsOpen(false);
-      setIsSnippetsOpen(false);
-      setIsBroadcastOpen(false);
-    },
+    closePopovers,
     changeLayout,
     openSearchOverlay,
     setFontSize,
@@ -578,12 +644,30 @@ export const TerminalView: React.FC<TerminalViewProps> = ({
     [sessions, sessionMeta, settings.useServerTitle]
   );
   const activeMeta = activeSessionId ? sessionMeta[activeSessionId] : undefined;
+  // Sessions keep the host they were opened with; its marks may have changed since.
+  const hostsBySession = useMemo(() => {
+    const bySession = new Map<string, SSHHost>();
+    for (const session of sessions) {
+      const host = currentHost(session, hosts);
+      if (host) bySession.set(session.id, host);
+    }
+    return bySession;
+  }, [sessions, hosts]);
+  const isProductionSession = (sessionId: string | null) => !!sessionId && hostsBySession.get(sessionId)?.isProduction === true;
+  // With the secrets the user has entered for this tab, but the mark of today.
+  const activeHost = activeSession?.host;
+  const isActiveProduction = isProductionSession(activeSessionId);
+  const monitoredHost = useMemo(
+    () => activeHost && { ...activeHost, isProduction: isActiveProduction },
+    [activeHost, isActiveProduction]
+  );
   const broadcastActive = broadcastIds.size > 1;
   const paneHeader = (pane: Pane, sessionId: string | null) => (
     <PaneHeader
       pane={pane}
       layout={workspace.layout}
       sessionId={sessionId}
+      isProduction={isProductionSession(sessionId)}
       isFocused={workspace.focused === pane}
       sessions={displaySessions}
       onFocusPane={focusPane}
@@ -609,6 +693,7 @@ export const TerminalView: React.FC<TerminalViewProps> = ({
     >
       <TerminalTabBar
         sessions={displaySessions}
+        hostsBySession={hostsBySession}
         broadcastIds={broadcastActive ? broadcastIds : null}
         activeSessionId={activeSessionId}
         splitPanes={isSplit ? workspace.panes : null}
@@ -626,7 +711,9 @@ export const TerminalView: React.FC<TerminalViewProps> = ({
         onSelectSession={(id) => selectSession(id, true)}
         onCloseSession={onCloseSession}
         isMenuOpen={!!menuAnchor}
-        onMenuButtonClick={(anchor) => menuAnchor ? setMenuAnchor(null) : openSessionMenu(anchor)}
+        onMenuButtonClick={(anchor) => menuAnchor ? leaveMenu() : openSessionMenu(anchor)}
+        isWorkspacesMenuOpen={!!workspacesMenu.menuAnchor}
+        onWorkspacesButtonClick={(anchor) => workspacesMenu.menuAnchor ? workspacesMenu.leaveMenu() : workspacesMenu.setMenuAnchor(anchor)}
       />
       <TerminalToolbar
         layout={workspace.layout}
@@ -646,29 +733,19 @@ export const TerminalView: React.FC<TerminalViewProps> = ({
         isSplit={isSplit}
         broadcastCount={broadcastActive ? broadcastIds.size : 0}
         isBroadcastOpen={isBroadcastOpen}
-        onToggleBroadcast={() => {
-          setIsSettingsOpen(false);
-          setIsSnippetsOpen(false);
-          setIsBroadcastOpen((prev) => !prev);
-        }}
+        onToggleBroadcast={() => togglePopover(isBroadcastOpen, setIsBroadcastOpen)}
         isCommandEditorOpen={isCommandEditorOpen}
         onToggleCommandEditor={() => (isCommandEditorOpen ? closeCommandEditor() : openCommandEditor())}
         onDuplicateSession={onDuplicateSession && duplicateSession}
         isSnippetsOpen={isSnippetsOpen}
-        onToggleSnippets={() => {
-          setIsSettingsOpen(false);
-          setIsBroadcastOpen(false);
-          setIsSnippetsOpen((prev) => !prev);
-        }}
+        onToggleSnippets={() => togglePopover(isSnippetsOpen, setIsSnippetsOpen)}
         onSaveLog={(sessionId) => void exportSessionLog(sessionId)}
         isSettingsOpen={isSettingsOpen}
-        onToggleSettings={() => {
-          setIsSnippetsOpen(false);
-          setIsBroadcastOpen(false);
-          setIsSettingsOpen((prev) => !prev);
-        }}
+        onToggleSettings={() => togglePopover(isSettingsOpen, setIsSettingsOpen)}
         onSwapPanes={swapPanes}
         onOpenAppearance={onOpenAppearance}
+        isMonitorOpen={isMonitorOpen}
+        onToggleMonitor={onToggleMonitor}
       />
       {menuAnchor && isVisible && (
         <NewSessionMenu
@@ -676,88 +753,125 @@ export const TerminalView: React.FC<TerminalViewProps> = ({
           position={menuPosition}
           hosts={hosts}
           onClose={() => setMenuAnchor(null)}
+          onLeave={leaveMenu}
           onNewLocalSession={onNewLocalSession}
           onOpenSerialConnectModal={onOpenSerialConnectModal}
           onOpenNewHostModal={onOpenNewHostModal}
           onNewSessionFromHost={onNewSessionFromHost}
         />
       )}
+      {workspacesMenu.menuAnchor && isVisible && (
+        <SavedWorkspacesMenu
+          menuRef={workspacesMenu.menuRef}
+          position={workspacesMenu.menuPosition}
+          workspaces={savedWorkspaces}
+          hosts={hosts}
+          hasOpenTabs={sessions.length > 0}
+          onLeave={workspacesMenu.leaveMenu}
+          onOpen={(workspace) => {
+            workspacesMenu.setMenuAnchor(null);
+            onOpenSavedWorkspace(workspace);
+          }}
+          onRequest={(request) => {
+            // The dialog gives the focus back to where it was.
+            workspacesMenu.leaveMenu();
+            onSavedWorkspaceRequest(request);
+          }}
+        />
+      )}
 
-      {/* Terminal Containers (One per session to preserve buffer state) */}
-      <div
-        ref={viewportRef}
-        className="flex-1 min-h-0 min-w-0 relative overflow-hidden"
-        style={{ backgroundColor: terminalTheme.background }}
-      >
-        {isSearchOpen && (
-          <TerminalSearchOverlay
-            inputRef={searchInputRef}
-            query={searchQuery}
-            caseSensitive={caseSensitive}
-            matchWholeWord={matchWholeWord}
-            onQueryChange={changeQuery}
-            onClearQuery={clearQuery}
-            onFindNext={findNext}
-            onFindPrevious={findPrevious}
-            onToggleCaseSensitive={toggleCaseSensitive}
-            onToggleWholeWord={toggleWholeWord}
-            onClose={closeSearchOverlay}
+      <div className="flex-1 min-h-0 min-w-0 flex">
+        {/* Terminal Containers (One per session to preserve buffer state) */}
+        <div
+          ref={viewportRef}
+          className="flex-1 min-h-0 min-w-0 relative overflow-hidden"
+          style={{ backgroundColor: terminalTheme.background }}
+        >
+          {isSearchOpen && (
+            <TerminalSearchOverlay
+              inputRef={searchInputRef}
+              query={searchQuery}
+              caseSensitive={caseSensitive}
+              matchWholeWord={matchWholeWord}
+              onQueryChange={changeQuery}
+              onClearQuery={clearQuery}
+              onFindNext={findNext}
+              onFindPrevious={findPrevious}
+              onToggleCaseSensitive={toggleCaseSensitive}
+              onToggleWholeWord={toggleWholeWord}
+              onClose={closeSearchOverlay}
+            />
+          )}
+
+          {sessions.map((session) => {
+            const index = workspace.panes.indexOf(session.id);
+            const visible = index >= 0;
+            const pane = Math.max(0, index);
+            return (
+              <SessionPane
+                key={session.id}
+                session={session}
+                visible={visible}
+                pane={pane}
+                highlightBroadcast={broadcastActive && visible && broadcastIds.has(session.id)}
+                style={{ ...paneStyle(pane), display: visible ? 'flex' : 'none' }}
+                isFocusedPane={isSplit && visible && workspace.focused === pane}
+                isProduction={isProductionSession(session.id)}
+                header={isSplit && visible && paneHeader(pane, session.id)}
+                connectionState={connectionStates[session.id]}
+                surfaceRef={surfaceRef(session.id)}
+                onSurfacePointerDown={() => selectSession(session.id)}
+                onTerminalFocus={() => {
+                  if (activeSessionIdRef.current !== session.id || workspaceRef.current.focused !== pane) selectSession(session.id);
+                }}
+                onReconnect={onReconnectSession && (() => onReconnectSession(session.id))}
+                onCancelConnect={onCancelConnect && (() => onCancelConnect(session.id))}
+                onDuplicate={onDuplicateSession && (() => duplicateSession(session.id))}
+                onDropPaths={(paths) => {
+                  sendInputWithBroadcast(session, paths.join(' ') + ' ');
+                  terminalInstances.current.get(session.id)?.term.focus();
+                }}
+              />
+            );
+          })}
+          {workspace.panes.flatMap((id, pane) => (id ? [] : [pane])).map((pane) => (
+            <EmptyPane
+              key={`empty-${pane}`}
+              pane={pane}
+              style={paneStyle(pane)}
+              header={isSplit && paneHeader(pane, null)}
+              isFocused={isSplit && workspace.focused === pane}
+              hasSessions={sessions.length > 0}
+              onFocusPane={focusPane}
+              onOpenSessionMenu={openSessionMenu}
+              onNewLocalSession={onNewLocalSession}
+            />
+          ))}
+          {dividers.map((divider) => (
+            <SplitDivider
+              key={`${divider.axis}-${divider.index}`}
+              divider={divider}
+              onDrag={dragDividerTo}
+              onStep={stepDivider}
+              onReset={resetDivider}
+              onDragEnd={focusActiveTerminal}
+            />
+          ))}
+        </div>
+        {isMonitorOpen && monitoredHost && (
+          <ServerMonitorPanel
+            key={monitoredHost.id}
+            host={monitoredHost}
+            isConnected={activeSession?.connected === true}
+            isVisible={isVisible}
+            withCredentials={withCredentials}
+            onClose={() => {
+              onToggleMonitor();
+              focusActiveTerminal();
+            }}
+            onShowToast={onShowToast}
           />
         )}
-
-        {sessions.map((session) => {
-          const index = workspace.panes.indexOf(session.id);
-          const visible = index >= 0;
-          const pane = Math.max(0, index);
-          return (
-            <SessionPane
-              key={session.id}
-              session={session}
-              visible={visible}
-              pane={pane}
-              highlightBroadcast={broadcastActive && visible && broadcastIds.has(session.id)}
-              style={{ ...paneStyle(pane), display: visible ? 'flex' : 'none' }}
-              isFocusedPane={isSplit && visible && workspace.focused === pane}
-              header={isSplit && visible && paneHeader(pane, session.id)}
-              connectionState={connectionStates[session.id]}
-              surfaceRef={surfaceRef(session.id)}
-              onSurfacePointerDown={() => selectSession(session.id)}
-              onTerminalFocus={() => {
-                if (activeSessionIdRef.current !== session.id || workspaceRef.current.focused !== pane) selectSession(session.id);
-              }}
-              onReconnect={onReconnectSession && (() => onReconnectSession(session.id))}
-              onCancelConnect={onCancelConnect && (() => onCancelConnect(session.id))}
-              onDuplicate={onDuplicateSession && (() => duplicateSession(session.id))}
-              onDropPaths={(paths) => {
-                sendInputWithBroadcast(session, paths.join(' ') + ' ');
-                terminalInstances.current.get(session.id)?.term.focus();
-              }}
-            />
-          );
-        })}
-        {workspace.panes.flatMap((id, pane) => (id ? [] : [pane])).map((pane) => (
-          <EmptyPane
-            key={`empty-${pane}`}
-            pane={pane}
-            style={paneStyle(pane)}
-            header={isSplit && paneHeader(pane, null)}
-            isFocused={isSplit && workspace.focused === pane}
-            hasSessions={sessions.length > 0}
-            onFocusPane={focusPane}
-            onOpenSessionMenu={openSessionMenu}
-            onNewLocalSession={onNewLocalSession}
-          />
-        ))}
-        {dividers.map((divider) => (
-          <SplitDivider
-            key={`${divider.axis}-${divider.index}`}
-            divider={divider}
-            onDrag={dragDividerTo}
-            onStep={stepDivider}
-            onReset={resetDivider}
-            onDragEnd={focusActiveTerminal}
-          />
-        ))}
       </div>
 
       {isCommandEditorOpen && activeSession && (
@@ -765,6 +879,7 @@ export const TerminalView: React.FC<TerminalViewProps> = ({
           targetLabel={displaySessions.find((session) => session.id === activeSession.id)?.title ?? activeSession.title}
           historyKey={historyKeyFor(activeSession)}
           broadcastCount={broadcastActive && broadcastIds.has(activeSession.id) ? broadcastIds.size : 1}
+          isProduction={productionTargets(activeSession.id).length > 0}
           onSend={sendFromCommandEditor}
           onClose={closeCommandEditor}
           focusRequest={commandEditorFocus}
@@ -775,7 +890,7 @@ export const TerminalView: React.FC<TerminalViewProps> = ({
         <TerminalSettingsPopover
           settings={settings}
           onChange={updateSettings}
-          onClose={() => setIsSettingsOpen(false)}
+          onClose={closePopovers}
           onOpenHighlightRules={() => {
             setIsSettingsOpen(false);
             setIsHighlightRulesOpen(true);
@@ -787,10 +902,11 @@ export const TerminalView: React.FC<TerminalViewProps> = ({
       {isBroadcastOpen && (
         <BroadcastPopover
           sessions={displaySessions}
+          hostsBySession={hostsBySession}
           selectedIds={broadcastIds}
           visibleIds={visibleIds}
           onChange={setBroadcastIds}
-          onClose={() => setIsBroadcastOpen(false)}
+          onClose={closePopovers}
         />
       )}
 
@@ -800,7 +916,7 @@ export const TerminalView: React.FC<TerminalViewProps> = ({
           onRunSnippet={handleRunSnippet}
           onAddSnippet={handleAddSnippet}
           onDeleteSnippet={handleDeleteSnippet}
-          onClose={() => setIsSnippetsOpen(false)}
+          onClose={closePopovers}
         />
       )}
 
@@ -838,7 +954,11 @@ export const TerminalView: React.FC<TerminalViewProps> = ({
             onSplitColumns={() => changeLayout('columns')}
             onSplitRows={() => changeLayout('rows')}
             onSplitGrid={() => changeLayout('grid')}
-            onClose={() => setContextMenu(null)}
+            onClose={() => {
+              // A click has moved the focus to the entry, which disappears now.
+              if (document.activeElement?.closest('[role="menu"]')) inst.term.focus();
+              setContextMenu(null);
+            }}
           />
         );
       })()}
@@ -846,6 +966,7 @@ export const TerminalView: React.FC<TerminalViewProps> = ({
       {pendingPaste && (
         <MultilinePasteModal
           text={pendingPaste.text}
+          productionServers={productionTargets(pendingPaste.sessionId)}
           onConfirm={(disableWarning) => {
             if (disableWarning) {
               updateSettings({ ...settings, confirmMultilinePaste: false });

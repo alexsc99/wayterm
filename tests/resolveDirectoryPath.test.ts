@@ -85,6 +85,7 @@ describe('resolveDirectoryPath (SFTP)', () => {
     expect(await resolveDirectoryPath(entry, '/opt/')).toBe('/opt');
     expect(await resolveDirectoryPath(entry, '/home/alex/../../opt')).toBe('/opt');
     expect(await resolveDirectoryPath(entry, '/')).toBe('/');
+    expect(await resolveDirectoryPath(entry, '/opt/raum ')).toBe('/opt/raum ');
     expect(calls).toEqual([]);
   });
 

@@ -76,7 +76,7 @@ class Superseded extends Error {}
 
 /** Account, server and the way there, but no secrets. Hosts that agree in all of it share a login. */
 const identityOf = (hops: SSHHost[]): string => JSON.stringify(hops.map((hop) =>
-  [serverAddress(hop), hop.authType, hop.keyPath || '', hop.proxyCommand || '']));
+  [serverAddress(hop), hop.authType, hop.keyPath || '', hop.proxyCommand || '', hop.onlyOwnKey === true]));
 
 const secretsOf = (hops: SSHHost[]): string => JSON.stringify(hops.map(({ password, passphrase }) => [password, passphrase]));
 
@@ -359,7 +359,16 @@ export class SshLinks {
           account.outcome = outcome;
           account.successes++;
           if (host.password) account.refusedPasswords.delete(host.password);
-          return this.add(login, { identity: identityOf(hops), client, sock, agent, jump, outcome });
+          return this.add(login, {
+            identity: identityOf(hops),
+            client,
+            sock,
+            agent,
+            jump,
+            outcome,
+            // The next test of the key has to log in again.
+            isShareable: outcome !== 'plain' && !host.onlyOwnKey,
+          });
         },
       });
     } catch (error) {
@@ -378,12 +387,11 @@ export class SshLinks {
   }
 
   private add(login: Login, { outcome, jump, ...parts }: {
-    identity: string; client: Client; sock: Duplex; agent?: ForwardedAgent; jump: SshLink | null; outcome: LoginOutcome;
+    identity: string; client: Client; sock: Duplex; agent?: ForwardedAgent; jump: SshLink | null; outcome: LoginOutcome; isShareable: boolean;
   }): SharedConnection {
     const connection = new SharedConnection({
       ...parts,
       jump,
-      isShareable: outcome !== 'plain',
       neededUser: outcome === 'user' || jump?.neededUser === true,
       lingerMs: this.timing.lingerMs,
       onEnd: () => {

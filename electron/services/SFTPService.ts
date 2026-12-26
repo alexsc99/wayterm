@@ -16,7 +16,8 @@ import { expandLocalPath } from './sftp/localTree';
 import { isScpBinaryMissingError, isSubsystemUnavailableError } from './sftp/connectionErrors';
 import { resolveTransferTarget } from './sftp/transferTarget';
 import * as remoteFileOps from './sftp/remoteFileOps';
-import { ActiveTransferControl } from './sftp/types';
+import { changeMode, describeModeFailures, planModeChange } from './sftp/changeMode';
+import { ActiveTransferControl, ProgressReceiver } from './sftp/types';
 
 /**
  * Remote file access for the file manager and SCP dialog. Facade over the pooled
@@ -84,6 +85,14 @@ export class SFTPService {
     return this.pool.withConnection(host, (entry) => remoteFileOps.deleteDirectory(entry, remotePath));
   }
 
+  /** Changes everything it can; the error at the end names the rest. See changeMode.ts for the special bits. */
+  public async changeMode(host: SSHHost, remotePaths: string[], mode: number, recursive: boolean): Promise<void> {
+    const change = planModeChange(remotePaths, mode, recursive);
+    const failures = await this.pool.withConnection(host, (entry) => changeMode(entry, change));
+    // Not before: the pool looks for signs of a lost connection in messages, and this one contains names of files.
+    if (failures.length > 0) throw new Error(describeModeFailures(failures, change));
+  }
+
   public async renameFile(host: SSHHost, oldPath: string, newPath: string): Promise<void> {
     return this.pool.withConnection(host, (entry) => remoteFileOps.renameFile(entry, oldPath, newPath));
   }
@@ -138,7 +147,7 @@ export class SFTPService {
     remotePath: string,
     localPath: string,
     transferId: string,
-    window: BrowserWindow
+    window: ProgressReceiver
   ): Promise<string[]> {
     const resolvedLocalPath = expandLocalPath(localPath);
     const control = this.transfers.begin(transferId);

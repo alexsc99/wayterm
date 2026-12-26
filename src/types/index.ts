@@ -1,3 +1,5 @@
+export type HostColor = 'blue' | 'cyan' | 'emerald' | 'lime' | 'amber' | 'orange' | 'rose' | 'violet';
+
 export interface SSHHost {
   id: string;
   label?: string;
@@ -21,6 +23,17 @@ export interface SSHHost {
   portForwards?: PortForward[];
   /** Start the remote shell with Wayterm's shell integration (OSC 7/133); opt-in, uses an exec channel. */
   shellIntegration?: boolean;
+  /** Name of the group the host is listed in. Hosts without one come last. */
+  group?: string;
+  /** Mark in lists and tabs. */
+  color?: HostColor;
+  favorite?: boolean;
+  /** Production server: marked in red wherever something could happen on it. */
+  isProduction?: boolean;
+  /** One line that is typed into every new shell of this host, e.g. `tmux new -A -s main`. */
+  startupCommand?: string;
+  /** For the test of a key: nothing may take its place, neither the agent nor a question. Never stored. */
+  onlyOwnKey?: boolean;
 }
 
 export interface JumpSecrets extends Pick<SSHHost, 'password' | 'passphrase'> {
@@ -313,6 +326,8 @@ export interface TerminalSettings {
   /** Notify when a command running at least `longCommandSeconds` ends in a background tab or unfocused window. */
   notifyLongCommands: boolean;
   longCommandSeconds: number;
+  /** Show CPU and memory of the server in the status bar, which needs a connection of its own. */
+  showServerLoad: boolean;
 }
 
 export interface CommandSnippet {

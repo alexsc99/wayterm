@@ -1,7 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import { version as appVersion } from '../../package.json';
-import { Server, Terminal, FolderGit2, Send, Key, Plus, Cable, PanelLeftClose, Palette } from 'lucide-react';
-export type ActiveTab = 'hosts' | 'terminal' | 'sftp' | 'scp' | 'keys';
+import { Server, Terminal, FolderGit2, Send, ListChecks, Key, Plus, Cable, PanelLeftClose, Palette } from 'lucide-react';
+export type ActiveTab = 'hosts' | 'terminal' | 'sftp' | 'scp' | 'commands' | 'keys';
 
 interface NavigationProps {
   currentTab: ActiveTab;
@@ -75,6 +75,12 @@ export const Navigation: React.FC<NavigationProps> = ({
       icon: Send,
     },
     {
+      id: 'commands' as ActiveTab,
+      label: 'Sammelbefehl',
+      description: 'Ein Befehl, viele Server',
+      icon: ListChecks,
+    },
+    {
       id: 'keys' as ActiveTab,
       label: 'SSH-Keys',
       description: '~/.ssh Schlüssel',
@@ -133,6 +139,8 @@ export const Navigation: React.FC<NavigationProps> = ({
               return (
                 <button
                   key={tab.id}
+                  // The focus is free then, and the terminal takes it when its page appears.
+                  onMouseDown={(event) => event.preventDefault()}
                   onClick={() => onTabChange(tab.id)}
                   aria-current={isActive ? 'page' : undefined}
                   aria-label={`${tab.label}${tab.id === 'terminal' ? `, ${activeSessionCount} aktive ${activeSessionCount === 1 ? 'Sitzung' : 'Sitzungen'}` : ''}`}
@@ -216,6 +224,7 @@ export const Navigation: React.FC<NavigationProps> = ({
             )}
             {onOpenAppearance && (
               <button
+                onMouseDown={(event) => event.preventDefault()}
                 onClick={onOpenAppearance}
                 className="w-10 h-10 rounded-xl bg-zinc-800/60 hover:bg-zinc-800 text-zinc-300 flex items-center justify-center transition-colors cursor-pointer"
                 aria-label="Erscheinungsbild & Themes"
@@ -250,6 +259,7 @@ export const Navigation: React.FC<NavigationProps> = ({
 
             {onOpenAppearance && (
               <button
+                onMouseDown={(event) => event.preventDefault()}
                 onClick={onOpenAppearance}
                 className="w-full flex items-center justify-between gap-2 px-3 py-2 rounded-xl text-xs text-zinc-400 hover:text-zinc-100 hover:bg-zinc-800/60 transition-colors cursor-pointer"
                 title="Erscheinungsbild & Themes (⌘,)"

@@ -353,6 +353,12 @@ describe('reconcileWorkspace with more than two panes', () => {
     expect(reconcileWorkspace(next, before(['a', 'b'], 'b'), ['a'], 'a')).toEqual({ layout: 'single', panes: ['a'], focused: 0 });
   });
 
+  it('places a new session into the empty pane it was opened from', () => {
+    const current: Workspace = { layout: 'grid', panes: ['a', null, null, null], focused: 3 };
+    const next = reconcileWorkspace(current, before(['a'], 'a'), ['a', 'b'], 'b');
+    expect(next).toEqual({ layout: 'grid', panes: ['a', null, null, 'b'], focused: 3 });
+  });
+
   it('places a new session into the first empty pane', () => {
     const current = multi('grid', ['a', null, 'b', null], 2);
     const next = reconcileWorkspace(current, before(['a', 'b'], 'b'), ['a', 'b', 'c'], 'c');

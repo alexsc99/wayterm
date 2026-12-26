@@ -1,4 +1,4 @@
-import { useCallback, useLayoutEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useState } from 'react';
 import type { ITheme } from '@xterm/xterm';
 import {
   loadAppearance,
@@ -7,6 +7,7 @@ import {
   type AppearanceSettings,
 } from '../utils/appearance';
 import { applyAppTheme, getAppTheme } from '../utils/appThemes';
+import { SETTINGS_IMPORTED_EVENT } from '../utils/settingsImport';
 import { toXtermTheme } from '../utils/terminalThemes';
 
 /** Persistent app/terminal theme selection; keeps the document and the native window in sync. */
@@ -21,6 +22,12 @@ export function useAppearance(): {
   const updateAppearance = useCallback((next: AppearanceSettings) => {
     setAppearance(next);
     saveAppearance(next);
+  }, []);
+
+  useEffect(() => {
+    const reload = () => setAppearance(loadAppearance());
+    window.addEventListener(SETTINGS_IMPORTED_EVENT, reload);
+    return () => window.removeEventListener(SETTINGS_IMPORTED_EVENT, reload);
   }, []);
 
   // Layout effect: the stored theme is on the document before the first paint.

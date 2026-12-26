@@ -111,7 +111,10 @@ export class SshLogin {
     // If the user is needed, the password alone would only cost an attempt.
     const passwords = [...(formerOutcome === 'user' ? [questions, storedPassword] : [storedPassword, questions]), typedPassword];
     // Servers allow few attempts, and an agent with many keys could use them all up.
-    if (host.authType !== 'key') this.steps = [...passwords, ownKey, agentKeys];
+    if (host.onlyOwnKey) {
+      // Further factors may follow the key, but not replace it.
+      this.steps = [ownKey, ...passwords.map((step) => ({ ...step, next: async () => (this.isKeyAccepted ? step.next() : undefined) }))];
+    } else if (host.authType !== 'key') this.steps = [...passwords, ownKey, agentKeys];
     else this.steps = password ? [ownKey, ...passwords, agentKeys] : [ownKey, agentKeys, ...passwords];
   }
 
@@ -184,8 +187,10 @@ export class SshLogin {
   }
 
   private async nextAttempt(): Promise<AnyAuthMethod> {
-    const { offered } = this;
-    if (!offered) return { type: 'none', username: this.options.host.username };
+    const { username, onlyOwnKey } = this.options.host;
+    // Asking for the methods first is an attempt as well, which some servers accept, e.g. for an account without a password.
+    const offered = this.offered ?? (onlyOwnKey ? ['publickey'] : null);
+    if (!offered) return { type: 'none', username };
     for (const { method, next } of this.steps) {
       const attempt = offered.includes(method) ? await next() : undefined;
       if (attempt) return attempt;

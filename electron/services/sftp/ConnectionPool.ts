@@ -239,10 +239,11 @@ export class ConnectionPool {
 
       try {
         // ssh2 never answers a request on a closed SFTP channel, so the operation cannot notice the end itself.
-        const result = await abortable<T>(entry.closed.signal, (resolve, reject) => {
+        // Nor does it notice that the user has cancelled while it waits for an answer of a dead network.
+        const result = await untilCancelled(control, abortable<T>(entry.closed.signal, (resolve, reject) => {
           operation(entry).then(resolve, reject);
           return () => {};
-        });
+        }));
         if (control?.cancelled) throw new Error(TRANSFER_CANCELLED);
         return result;
       } catch (err: unknown) {

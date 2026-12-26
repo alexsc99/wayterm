@@ -1,5 +1,9 @@
 import React from 'react';
 import { AlertCircle } from 'lucide-react';
+import type { SSHHost } from '../types';
+import { hostName } from '../utils/hostGroups';
+import { handleModalKeys } from './hosts/modalFocus';
+import { ProductionBadge } from './hosts/ProductionBadge';
 
 export type OverwriteChoice = 'overwrite' | 'skip' | 'cancel';
 
@@ -10,6 +14,8 @@ interface OverwriteConfirmModalProps {
   newCount: number;
   /** Target on a server that cannot be asked what is there. The names are of no meaning then. */
   uncheckedTarget?: string;
+  /** Server the target is on. Needed if the question can come while something else is on the screen. */
+  server?: Pick<SSHHost, 'label' | 'hostname' | 'isProduction'>;
   onChoose: (choice: OverwriteChoice) => void;
 }
 
@@ -26,17 +32,18 @@ export const OverwriteConfirmModal: React.FC<OverwriteConfirmModalProps> = ({
   existingNames,
   newCount,
   uncheckedTarget,
+  server,
   onChoose,
 }) => (
   <div
     className="fixed inset-0 bg-black/60 backdrop-blur-sm flex items-center justify-center z-50 p-4"
-    onKeyDown={(e) => {
-      if (e.key === 'Escape') onChoose('cancel');
-    }}
+    onKeyDown={(event) => handleModalKeys(event, () => onChoose('cancel'))}
   >
     <div
       role="alertdialog"
+      aria-modal="true"
       aria-labelledby="overwrite-title"
+      aria-describedby="overwrite-text"
       className="bg-zinc-900 border border-zinc-700 rounded-2xl w-full max-w-md shadow-2xl overflow-hidden"
     >
       <div className="px-5 py-4 border-b border-zinc-800 flex items-center gap-2">
@@ -46,17 +53,19 @@ export const OverwriteConfirmModal: React.FC<OverwriteConfirmModalProps> = ({
         <h3 id="overwrite-title" className="font-semibold text-sm text-zinc-100">
           {uncheckedTarget ? 'Ziel nicht geprüft' : 'Am Ziel bereits vorhanden'}
         </h3>
+        {server?.isProduction && <ProductionBadge />}
       </div>
       <div className="p-5 space-y-4">
         {uncheckedTarget ? (
-          <p className="text-xs text-zinc-300 leading-relaxed">
+          <p id="overwrite-text" className="text-xs text-zinc-300 leading-relaxed">
             Der Server gibt keine Auskunft, ob es <span className="font-mono text-zinc-100 break-all">{uncheckedTarget}</span> schon
             gibt. Vorhandene Dateien mit gleichem Namen würden ersetzt.
           </p>
         ) : (
           <>
-            <p className="text-xs text-zinc-300 leading-relaxed">
+            <p id="overwrite-text" className="text-xs text-zinc-300 leading-relaxed">
               In <span className="font-mono text-zinc-100 break-all">{targetDirectory}</span>{' '}
+              {server && <>auf <span className="text-zinc-100 break-words">„{hostName(server)}“</span> </>}
               {existingNames.length === 1 ? 'gibt es bereits:' : `gibt es bereits ${existingNames.length} Einträge:`}
             </p>
             <ul className="text-xs font-mono text-zinc-100 space-y-1">

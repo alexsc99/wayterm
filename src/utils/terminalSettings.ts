@@ -30,6 +30,7 @@ export const DEFAULT_TERMINAL_SETTINGS: TerminalSettings = {
   allowOsc52: false,
   notifyLongCommands: true,
   longCommandSeconds: 10,
+  showServerLoad: true,
 };
 
 const bool = (value: unknown, fallback: boolean) => (typeof value === 'boolean' ? value : fallback);
@@ -105,6 +106,7 @@ export function loadTerminalSettings(): TerminalSettings {
         typeof parsed.longCommandSeconds === 'number' && Number.isFinite(parsed.longCommandSeconds)
           ? Math.min(600, Math.max(3, Math.round(parsed.longCommandSeconds)))
           : DEFAULT_TERMINAL_SETTINGS.longCommandSeconds,
+      showServerLoad: bool(parsed.showServerLoad, DEFAULT_TERMINAL_SETTINGS.showServerLoad),
     };
   } catch {
     return { ...DEFAULT_TERMINAL_SETTINGS };

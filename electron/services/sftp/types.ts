@@ -1,4 +1,5 @@
 import { Client, SFTPWrapper } from 'ssh2';
+import { TransferProgressEvent } from '../../../src/types';
 import { SshLink } from '../SshLinks';
 
 /** Pooled SSH connection; `sftp` is null when the host only supports SCP/exec. */
@@ -20,6 +21,12 @@ export interface ActiveTransferControl {
   transferId: string;
   cancelled: boolean;
   abortCallbacks: Array<() => void>;
+}
+
+/** Window that is told about the progress of a transfer. */
+export interface ProgressReceiver {
+  isDestroyed: () => boolean;
+  webContents: { send: (channel: string, event: TransferProgressEvent) => void };
 }
 
 export interface TransferStats {

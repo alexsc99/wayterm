@@ -2,6 +2,7 @@ import { app, BrowserWindow, ipcMain, dialog, shell, Menu, screen, clipboard, na
 import path from 'path';
 import fs from 'fs';
 import { LoginReply } from '../src/types';
+import { LOGIN_CANCELLED } from '../src/utils/credentials';
 import { SshLinks } from './services/SshLinks';
 import { LoginDialogs } from './services/LoginDialogs';
 import { TunnelService } from './services/TunnelService';
@@ -16,6 +17,12 @@ import { sessionLog, DEFAULT_LOG_DIRECTORY } from './services/SessionLogService'
 import { SerialService } from './services/SerialService';
 import { HostKeyVerifier } from './services/HostKeyVerifier';
 import { ScrollbackStore } from './services/ScrollbackStore';
+import { RemoteCommands } from './services/RemoteCommands';
+import { ServerMonitor } from './services/ServerMonitor';
+import { LocalLoad } from './services/LocalLoad';
+import { BackupService } from './services/BackupService';
+import { DragOutService } from './services/DragOutService';
+import { deployKey } from './services/KeyDeployment';
 
 // The app was called "putty-plus" before the rename to Wayterm. Electron derives the user-data folder,
 // the log folder and the Keychain entry that protects stored passwords ("<name> Safe Storage") from this
@@ -34,6 +41,13 @@ let sftpService: SFTPService;
 let localTerminalService: LocalTerminalService;
 let serialService: SerialService;
 let scrollbackStore: ScrollbackStore;
+let remoteCommands: RemoteCommands;
+let serverMonitor: ServerMonitor;
+let localLoad: LocalLoad;
+let backupService: BackupService;
+let dragOutService: DragOutService;
+/** Commands on servers that the user can cancel, by `runId`. */
+const runningCommands = new Map<string, AbortController>();
 
 /** Returns false if there is no window that could show it. */
 function sendToWindow(channel: string, data?: unknown): boolean {
@@ -56,6 +70,7 @@ function updateDock(): void {
 /** The user is leaving. Whoever comes back has to log in again, except for what is still running. */
 function endUnusedConnections(): void {
   sftpService.closeIdle();
+  remoteCommands.closeIdle();
   sshLinks.endUnused();
 }
 
@@ -360,6 +375,17 @@ function createWindow() {
   updateDock();
 }
 
+/** Runs something that `command:cancel` can end. */
+async function cancellable<T>(runId: string, run: (signal: AbortSignal) => Promise<T>): Promise<T> {
+  const controller = new AbortController();
+  runningCommands.set(runId, controller);
+  try {
+    return await run(controller.signal);
+  } finally {
+    if (runningCommands.get(runId) === controller) runningCommands.delete(runId);
+  }
+}
+
 /** Enough for a whole access token. */
 const MAX_LOGIN_ANSWER_LENGTH = 16_384;
 
@@ -378,27 +404,63 @@ function registerIpcHandlers() {
     tunnelService.hostSaved(host.id);
     return hosts;
   });
+  ipcMain.handle('hosts:saveMany', (_, changed) => {
+    const hosts = hostStore.saveHosts(changed);
+    for (const { id } of changed) tunnelService.hostSaved(id);
+    return hosts;
+  });
   ipcMain.handle('hosts:delete', (_, id) => {
     const hosts = hostStore.deleteHost(id);
     tunnelService.stop(id);
     sftpService.closeIdle(id);
+    remoteCommands.closeIdle(id);
     sshLinks.endUnused();
     return hosts;
   });
   ipcMain.handle('hosts:importSshConfig', () => hostStore.getSSHConfigHosts());
+
+  // Backup of hosts and settings
+  ipcMain.handle('backup:export', (event, options) => {
+    const targetWin = BrowserWindow.fromWebContents(event.sender) || win;
+    if (!targetWin) throw new Error('Hauptfenster nicht verfügbar');
+    return backupService.export(options, targetWin);
+  });
+  ipcMain.handle('backup:open', (event) => {
+    const targetWin = BrowserWindow.fromWebContents(event.sender) || win;
+    if (!targetWin) throw new Error('Hauptfenster nicht verfügbar');
+    return backupService.open(targetWin);
+  });
+  ipcMain.handle('backup:apply', (_, options) => {
+    const result = backupService.apply(options);
+    for (const id of result.savedIds) tunnelService.hostSaved(id);
+    return result;
+  });
 
   // Keys from ~/.ssh
   ipcMain.handle('keys:list', () => KeyService.listKeys());
   ipcMain.handle('keys:generate', (_, options) => KeyService.generateKey(options));
   ipcMain.handle('keys:delete', (_, path) => KeyService.deleteKey(path));
   ipcMain.handle('keys:openInFinder', (_, filePath) => {
-    if (filePath && fs.existsSync(filePath)) {
-      shell.showItemInFolder(filePath);
-    } else {
-      shell.openPath(KeyService.getSshDirPath());
-    }
+    if (!filePath) void shell.openPath(KeyService.getSshDirPath());
+    else if (fs.existsSync(filePath)) shell.showItemInFolder(filePath);
+    else return false;
     return true;
   });
+
+  // Whoever has closed the dialog of the key must not be asked for a code any more.
+  ipcMain.handle('keys:deploy', (_, { host, publicKey, runId }) =>
+    cancellable(runId, (signal) => deployKey(remoteCommands, host, publicKey, signal)));
+
+  // Servers without a terminal
+  ipcMain.handle('ssh:testLogin', (_, { host, runId }) => cancellable(runId, (signal) => remoteCommands.testLogin(host, { signal })));
+  ipcMain.handle('command:run', (_, { host, request: { runId, command, timeoutMs } }) =>
+    cancellable(runId, (signal) => remoteCommands.run(host, command, { signal, timeoutMs })));
+  ipcMain.on('command:cancel', (_, runId) => runningCommands.get(runId)?.abort(new Error(LOGIN_CANCELLED)));
+  ipcMain.handle('monitor:load', (_, host) => serverMonitor.load(host));
+  ipcMain.handle('monitor:status', (_, { host, options }) => serverMonitor.status(host, { automatic: options?.automatic === true }));
+  ipcMain.handle('monitor:containers', (_, { host, options }) => serverMonitor.containers(host, { automatic: options?.automatic === true }));
+  ipcMain.handle('monitor:containerLogs', (_, { host, engine, containerId, lines }) => serverMonitor.containerLogs(host, engine, containerId, lines));
+  ipcMain.handle('monitor:containerAction', (_, { host, engine, containerId, action }) => serverMonitor.containerAction(host, engine, containerId, action));
 
   // Local Terminal (PTY / zsh on macOS)
   ipcMain.handle('pty:connect', (event, { sessionId, cols, rows, options }) => {
@@ -503,6 +565,9 @@ function registerIpcHandlers() {
   ipcMain.handle('sftp:deleteDir', async (_, { host, remotePath }) => {
     return await sftpService.deleteDirectory(host, remotePath);
   });
+  ipcMain.handle('sftp:chmod', async (_, { host, remotePaths, mode, recursive }) => {
+    return await sftpService.changeMode(host, remotePaths, mode, recursive === true);
+  });
   ipcMain.handle('sftp:rename', async (_, { host, oldPath, newPath }) => {
     return await sftpService.renameFile(host, oldPath, newPath);
   });
@@ -533,7 +598,18 @@ function registerIpcHandlers() {
   ipcMain.handle('local:findExisting', (_, { directory, names }) =>
     names.filter((name: string) => LocalFileService.exists(path.join(directory, name))));
 
+  ipcMain.on('drag:start', (event, paths) => {
+    try {
+      dragOutService.start(paths, event.sender);
+    } catch (error) {
+      event.sender.send('drag:failed', (error as Error).message);
+    }
+  });
+  ipcMain.handle('drag:prepare', (event, { host, remotePaths, transferId }) =>
+    dragOutService.prepare(host, remotePaths, transferId, event.sender));
+
   // System Info
+  ipcMain.handle('system:load', () => localLoad.read());
   ipcMain.handle('system:info', () => ({
     platform: process.platform,
     arch: process.arch,
@@ -653,6 +729,7 @@ function teardownTerminalSessions() {
   }
   try {
     sshService?.disconnectAll();
+    for (const controller of runningCommands.values()) controller.abort(new Error(LOGIN_CANCELLED));
     // Nobody can answer their questions any more.
     sshLinks?.cancelLogins();
   } catch (err) {
@@ -673,6 +750,8 @@ function teardownServices() {
     logMainError('teardown sftp', err);
   }
   try {
+    remoteCommands?.closeAll();
+    dragOutService?.cleanUp();
     tunnelService?.stopAll();
     sshLinks?.closeAll();
     stopProxyCommands();
@@ -712,6 +791,11 @@ if (app) {
     localTerminalService = new LocalTerminalService();
     scrollbackStore = new ScrollbackStore(path.join(app.getPath('userData'), 'scrollback'));
     serialService = new SerialService();
+    remoteCommands = new RemoteCommands(sshLinks);
+    serverMonitor = new ServerMonitor(remoteCommands);
+    localLoad = new LocalLoad();
+    backupService = new BackupService(hostStore);
+    dragOutService = new DragOutService(sftpService);
     registerIpcHandlers();
     createWindow();
     powerMonitor.on('lock-screen', endUnusedConnections);

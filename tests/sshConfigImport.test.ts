@@ -150,7 +150,7 @@ describe('ProxyCommand in ~/.ssh/config', () => {
   it('completes hosts that were imported without it before', () => {
     const entries = readConfig('Host web\n  ProxyCommand nc %h %p\nHost eigen\n  ProxyCommand nc %h %p\nHost gesprungen\n  ProxyCommand nc %h %p\n');
     const saved = [
-      testHost(22, { id: '1', label: 'web', hostname: 'web', agentForwarding: true }),
+      testHost(22, { id: '1', label: 'web', hostname: 'web', agentForwarding: true, group: 'Web', color: 'lime', isProduction: true }),
       testHost(22, { id: '2', label: 'eigen', hostname: 'eigen', proxyCommand: 'anderer %h' }),
       testHost(22, { id: '3', label: 'gesprungen', hostname: 'gesprungen', jumpHostId: '1' }),
     ];
