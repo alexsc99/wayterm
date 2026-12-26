@@ -73,7 +73,7 @@ export const TerminalTabBar: React.FC<TerminalTabBarProps> = ({
   }, [activeSessionId]);
 
   return (
-    <div className="h-11 shrink-0 min-w-0 bg-zinc-900 border-b border-zinc-800 flex items-center px-2 gap-2">
+    <div className="h-11 shrink-0 min-w-0 surface-chrome border-b border-zinc-800 flex items-center px-2 gap-2">
       <div ref={stripRef} role="tablist" aria-label="Terminal-Sitzungen" className="flex items-center gap-1 overflow-x-auto min-w-0 flex-1">
         {sessions.map((session) => {
           const isActive = session.id === activeSessionId;

@@ -180,7 +180,7 @@ describe('applyAppTheme', () => {
       dataset: {} as Record<string, string>,
     };
 
-    applyAppTheme('solarized-light', 'cyan', root as unknown as HTMLElement);
+    applyAppTheme(getAppTheme('solarized-light'), 'cyan', root as unknown as HTMLElement);
 
     expect(Object.fromEntries(properties)).toEqual(
       buildThemeVariables(getAppTheme('solarized-light'), getAccent('cyan')),

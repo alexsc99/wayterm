@@ -9,6 +9,8 @@ import {
   getTerminalPreset,
 } from '../utils/terminalThemes';
 import { AppearanceSettings, DEFAULT_APPEARANCE } from '../utils/appearance';
+import { AppearanceBackground } from './AppearanceBackground';
+import { ColorField, FOCUS_RING } from './ColorField';
 
 export interface AppearanceModalProps {
   isOpen: boolean;
@@ -43,10 +45,6 @@ const COLOR_GROUPS: readonly { title: string; keys: readonly TerminalColorKey[] 
   { title: 'Normal', keys: NORMAL_KEYS },
   { title: 'Hell', keys: BRIGHT_KEYS },
 ];
-
-const HEX_COLOR = /^#[0-9a-f]{6}$/i;
-
-const FOCUS_RING = 'outline-none focus-visible:ring-2 focus-visible:ring-blue-500';
 
 const MODE_LABELS: Record<ThemeMode, string> = { dark: 'Dunkel', light: 'Hell' };
 
@@ -139,56 +137,6 @@ const RadioCard: React.FC<RadioCardProps> = ({ checked, label, description, onSe
   </button>
 );
 
-interface ColorFieldProps {
-  label: string;
-  value: string;
-  onCommit: (hex: string) => void;
-}
-
-const ColorField: React.FC<ColorFieldProps> = ({ label, value, onCommit }) => {
-  const hexInputId = useId();
-  // Free-form text while the hex field is being edited; null shows the stored value.
-  const [draft, setDraft] = useState<string | null>(null);
-  const stored = value.toLowerCase();
-  const draftInvalid = draft !== null && !HEX_COLOR.test(draft.trim());
-
-  return (
-    <div className="flex items-center gap-2">
-      <input
-        type="color"
-        value={stored}
-        aria-label={`${label} (Farbwähler)`}
-        onChange={(e) => onCommit(e.target.value.toLowerCase())}
-        className={`h-8 w-9 shrink-0 cursor-pointer rounded-lg border border-zinc-700 bg-zinc-950 p-0.5 ${FOCUS_RING}`}
-      />
-      <div className="min-w-0 flex-1 space-y-0.5">
-        <label htmlFor={hexInputId} className="block truncate text-[11px] text-zinc-400">
-          {label}
-        </label>
-        <input
-          id={hexInputId}
-          type="text"
-          value={draft ?? stored}
-          maxLength={7}
-          spellCheck={false}
-          autoComplete="off"
-          aria-invalid={draftInvalid}
-          onChange={(e) => {
-            const text = e.target.value;
-            setDraft(text);
-            const candidate = text.trim().toLowerCase();
-            if (HEX_COLOR.test(candidate) && candidate !== stored) onCommit(candidate);
-          }}
-          onBlur={() => setDraft(null)}
-          className={`w-full rounded-lg border bg-zinc-950 px-2 py-1 font-mono text-[11px] text-zinc-200 outline-none ${
-            draftInvalid ? 'border-red-500/60' : 'border-zinc-700 focus:border-blue-500'
-          }`}
-        />
-      </div>
-    </div>
-  );
-};
-
 export const AppearanceModal: React.FC<AppearanceModalProps> = ({ isOpen, appearance, onChange, onClose }) => {
   const titleId = useId();
   const appThemeHeadingId = useId();
@@ -237,7 +185,8 @@ export const AppearanceModal: React.FC<AppearanceModalProps> = ({ isOpen, appear
       role="dialog"
       aria-modal="true"
       aria-labelledby={titleId}
-      className="fixed inset-0 z-50 bg-black/60 backdrop-blur-sm flex items-center justify-center p-4"
+      // The app behind it shows the changes at once, so it is hardly covered.
+      className="fixed inset-0 z-50 bg-black/20 flex items-center justify-center p-4"
       onMouseDown={(e) => {
         if (e.target === e.currentTarget) onClose();
       }}
@@ -286,7 +235,8 @@ export const AppearanceModal: React.FC<AppearanceModalProps> = ({ isOpen, appear
                   checked={appearance.appTheme === theme.id}
                   label={theme.label}
                   description={MODE_LABELS[theme.mode]}
-                  onSelect={() => onChange({ ...appearance, appTheme: theme.id, accent: theme.defaultAccent })}
+                  // Whoever picks a theme wants to see its background as well.
+                  onSelect={() => onChange({ ...appearance, appTheme: theme.id, accent: theme.defaultAccent, backgroundColor: null })}
                 >
                   <AppThemePreview theme={theme} />
                 </RadioCard>
@@ -322,6 +272,8 @@ export const AppearanceModal: React.FC<AppearanceModalProps> = ({ isOpen, appear
               })}
             </div>
           </section>
+
+          <AppearanceBackground appearance={appearance} onChange={onChange} />
 
           {/* Terminal-Theme */}
           <section className="space-y-2">

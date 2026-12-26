@@ -1,5 +1,18 @@
 export type HostColor = 'blue' | 'cyan' | 'emerald' | 'lime' | 'amber' | 'orange' | 'rose' | 'violet';
 
+/** Colours of the window itself, which follows the app theme. */
+export interface WindowAppearance {
+  mode: 'dark' | 'light';
+  backgroundColor: string;
+  /** Of the header and the window buttons in it, on Windows. */
+  headerColor: string;
+  symbolColor: string;
+  /** What the background shows of the windows behind it. */
+  effect: 'none' | 'clear' | 'blur';
+  /** Of the whole window with its text, 0.5 to 1. */
+  opacity: number;
+}
+
 export interface SSHHost {
   id: string;
   label?: string;

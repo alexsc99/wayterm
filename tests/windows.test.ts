@@ -6,7 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { KeyService } from '../electron/services/KeyService';
 import { windowsShell } from '../electron/services/localShell';
 import { uploadMode } from '../electron/services/sftp/localTree';
-import { mixColors } from '../src/hooks/useAppearance';
+import { mixColors } from '../src/utils/background';
 import { DRIVES, isLocalFolder, localFileName, windowsFileName, WINDOWS_PATHS } from '../src/utils/localPath';
 import { hasCommandKey, shortcutKeys, shortcutName, type ShortcutKeys } from '../src/utils/shortcuts';
 

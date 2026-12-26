@@ -8,6 +8,7 @@ import {
   LoginDialogState,
   LoginReply,
   TunnelState,
+  WindowAppearance,
 } from '../src/types';
 import type { BackupApplyOptions, BackupExportOptions } from '../src/types/backup';
 import type { HostCommandRequest } from '../src/types/hostCommand';
@@ -186,7 +187,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
   // System
   getSystemInfo: () => invoke('system:info'),
   getLocalLoad: () => invoke('system:load'),
-  setWindowAppearance: (appearance: { mode: 'dark' | 'light'; backgroundColor: string; headerColor: string; symbolColor: string }) =>
+  setWindowAppearance: (appearance: WindowAppearance) =>
     ipcRenderer.send('window:setAppearance', appearance),
   focusWindow: () => ipcRenderer.send('window:focus'),
   // Synchronous: called from beforeunload, which cannot wait for a promise.

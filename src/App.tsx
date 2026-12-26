@@ -40,10 +40,12 @@ import { TunnelNotices } from './utils/tunnels';
 import { useAppearance } from './hooks/useAppearance';
 import { useLoginDialogs } from './hooks/useLoginDialogs';
 import { useSavedWorkspaces } from './hooks/useSavedWorkspaces';
-import { SYSTEM_WORDS } from './utils/platform';
+import { IS_WINDOWS, SYSTEM_WORDS } from './utils/platform';
 import { shortcutKeys, shortcutName } from './utils/shortcuts';
 
 const OPEN_SESSIONS_STORAGE_KEY = 'putty_plus_open_sessions';
+/** Room for the window buttons of macOS, which begin at `trafficLightPosition` (main.ts). */
+const WINDOW_BUTTONS_WIDTH = 84;
 const SIDEBAR_COLLAPSED_STORAGE_KEY = 'putty_plus_sidebar_collapsed';
 const AUTO_RECONNECT_DELAYS_S = [2, 4, 8, 16, 30];
 const AUTO_RECONNECT_MAX_ATTEMPTS = 10;
@@ -147,7 +149,7 @@ export const App: React.FC = () => {
   const hostModalRequestRef = useRef(0);
   const [isSerialModalOpen, setIsSerialModalOpen] = useState(false);
   const [isCommandPaletteOpen, setIsCommandPaletteOpen] = useState(false);
-  const { appearance, updateAppearance, terminalTheme } = useAppearance();
+  const { appearance, updateAppearance, terminalLook } = useAppearance();
   const [isAppearanceOpen, setIsAppearanceOpen] = useState(false);
   const [isBackupOpen, setIsBackupOpen] = useState(false);
   const [isMonitorOpen, setIsMonitorOpen] = useState(false);
@@ -1108,29 +1110,40 @@ export const App: React.FC = () => {
   };
 
   return (
-    <div className="h-screen w-screen flex flex-row bg-zinc-950 overflow-hidden select-none">
-      {/* Sidebar Navigation */}
-      <Navigation
-        currentTab={currentTab}
-        onTabChange={setCurrentTab}
-        activeSessionCount={sessions.length}
-        onNewHost={() => {
-          setCurrentTab('hosts');
-          openNewHostModal(false);
+    <div className="h-screen w-screen flex flex-row overflow-hidden select-none">
+      {/* Collapsed, the sidebar is narrower than the window buttons of macOS. The header then has them and the whole
+          width. Only the areas move, so that no terminal is made anew. */}
+      <div
+        className="flex-1 min-w-0 h-screen grid"
+        style={{
+          gridTemplateColumns: 'auto minmax(0, 1fr)',
+          gridTemplateRows: 'auto minmax(0, 1fr) auto',
+          gridTemplateAreas: isSidebarCollapsed ? '"header header" "nav main" "nav footer"' : '"nav header" "nav main" "nav footer"',
         }}
-        onOpenSerialModal={() => setIsSerialModalOpen(true)}
-        isCollapsed={isSidebarCollapsed}
-        onCollapse={() => {
-          setIsSidebarCollapsed(true);
-          // The button in the sidebar disappears with the focus.
-          sidebarToggleRef.current?.focus();
-        }}
-        onOpenAppearance={() => setIsAppearanceOpen(true)}
-      />
-      {/* Main Content Area */}
-      <div className="flex-1 flex flex-col h-screen overflow-hidden min-w-0 bg-zinc-950">
+      >
+        {/* Sidebar Navigation */}
+        <Navigation
+          currentTab={currentTab}
+          onTabChange={setCurrentTab}
+          activeSessionCount={sessions.length}
+          onNewHost={() => {
+            setCurrentTab('hosts');
+            openNewHostModal(false);
+          }}
+          onOpenSerialModal={() => setIsSerialModalOpen(true)}
+          isCollapsed={isSidebarCollapsed}
+          onCollapse={() => {
+            setIsSidebarCollapsed(true);
+            // The button in the sidebar disappears with the focus.
+            sidebarToggleRef.current?.focus();
+          }}
+          onOpenAppearance={() => setIsAppearanceOpen(true)}
+        />
         {/* Top window drag bar & breadcrumbs */}
-        <header className="h-10 shrink-0 border-b border-zinc-800/80 bg-zinc-900/40 flex items-center justify-between px-5 titlebar-drag-region window-controls-space select-none">
+        <header
+          style={{ gridArea: 'header', paddingLeft: isSidebarCollapsed && !IS_WINDOWS ? WINDOW_BUTTONS_WIDTH : undefined }}
+          className="h-10 border-b border-zinc-800/80 surface-header flex items-center justify-between px-5 titlebar-drag-region window-controls-space select-none"
+        >
           <div className="flex items-center gap-2 text-xs">
             <button
               ref={sidebarToggleRef}
@@ -1184,7 +1197,7 @@ export const App: React.FC = () => {
           </div>
         </header>
         {/* Viewport */}
-        <main className="flex-1 min-h-0 relative overflow-hidden">
+        <main style={{ gridArea: 'main' }} className={`min-h-0 relative overflow-hidden ${currentTab === 'terminal' ? '' : 'surface-app'}`}>
           <div className={currentTab === 'hosts' ? 'h-full w-full overflow-y-auto' : 'hidden'}>
             <ErrorBoundary area="Host-Verwaltung">
               <HostManager
@@ -1240,7 +1253,7 @@ export const App: React.FC = () => {
                 terminalBridgeRef={terminalBridgeRef}
                 isVisible={currentTab === 'terminal'}
                 isCovered={isDialogOpen || !!loginDialog}
-                terminalTheme={terminalTheme}
+                terminalLook={terminalLook}
                 onOpenAppearance={() => setIsAppearanceOpen(true)}
                 onShowTerminal={() => setCurrentTab('terminal')}
                 isMonitorOpen={isMonitorOpen}
@@ -1314,7 +1327,7 @@ export const App: React.FC = () => {
         {(() => {
           const activeSession = sessions.find((s) => s.id === activeSessionId);
           return (
-            <footer className="h-6 shrink-0 bg-zinc-900 border-t border-zinc-800 flex items-center gap-4 px-3 text-[11px] font-mono text-zinc-400 select-none">
+            <footer style={{ gridArea: 'footer' }} className="h-6 min-w-0 surface-chrome border-t border-zinc-800 flex items-center gap-4 px-3 text-[11px] font-mono text-zinc-400 select-none">
               {/* Gives way first: what is cut off here is also in the tab. */}
               <div className="flex-1 min-w-0 overflow-hidden whitespace-nowrap">
                 {activeSession ? (

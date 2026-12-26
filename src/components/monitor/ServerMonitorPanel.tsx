@@ -109,7 +109,7 @@ const PanelOfHost: React.FC<ServerMonitorPanelProps> = ({ host, isVisible, isCon
       data-server-monitor
       tabIndex={-1}
       aria-label={`Überblick über ${hostName(host)}`}
-      className="w-80 shrink-0 min-h-0 flex flex-col border-l border-zinc-800 bg-zinc-900 text-xs text-zinc-300 focus-visible:outline-none"
+      className="w-80 shrink-0 min-h-0 flex flex-col border-l border-zinc-800 surface-chrome text-xs text-zinc-300 focus-visible:outline-none"
     >
       <header className="shrink-0 h-10 px-3 flex items-center gap-2 border-b border-zinc-800">
         <Gauge className="w-4 h-4 shrink-0 text-blue-400" aria-hidden />
