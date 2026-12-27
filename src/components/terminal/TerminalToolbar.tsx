@@ -11,6 +11,7 @@ import {
   Highlighter,
   ArrowLeftRight,
   Square,
+  SquareArrowOutUpRight,
   Columns2,
   Columns3,
   Grid2x2,
@@ -73,6 +74,7 @@ interface TerminalToolbarProps {
   isCommandEditorOpen: boolean;
   onToggleCommandEditor: () => void;
   onSwapPanes: () => void;
+  onDetachSession: (id: string) => void;
   onDuplicateSession?: (id: string) => void;
   isSnippetsOpen: boolean;
   onToggleSnippets: () => void;
@@ -107,6 +109,7 @@ export const TerminalToolbar: React.FC<TerminalToolbarProps> = ({
   isCommandEditorOpen,
   onToggleCommandEditor,
   onSwapPanes,
+  onDetachSession,
   onDuplicateSession,
   isSnippetsOpen,
   onToggleSnippets,
@@ -311,6 +314,16 @@ export const TerminalToolbar: React.FC<TerminalToolbarProps> = ({
               <ArrowLeftRight className="w-3.5 h-3.5" />
             </button>
           )}
+
+          <button
+            type="button"
+            onClick={() => onDetachSession(activeSession.id)}
+            aria-label={`In eigenes Fenster (${shortcutName('⌘⇧N', 'shell')})`}
+            title={`In eigenes Fenster (${shortcutName('⌘⇧N', 'shell')}). Geht auch, indem du den Tab aus dem Fenster ziehst.`}
+            className={NEUTRAL_BUTTON}
+          >
+            <SquareArrowOutUpRight className="w-3.5 h-3.5" />
+          </button>
 
           {/* Duplicate session */}
           {onDuplicateSession && (

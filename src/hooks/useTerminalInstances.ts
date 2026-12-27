@@ -50,8 +50,14 @@ interface TerminalInstancesOptions extends TerminalKeyActions {
   isVisible: boolean;
   /** A dialog is in front and has the keyboard. */
   isCovered: boolean;
-  /** Ids of the sessions currently shown: one in single view, up to two in split view (stable while unchanged). */
+  /** Ids of the sessions in the panes of the main window (stable while unchanged). */
   visibleIds: string[];
+  /** Ids of the sessions that are shown in windows of their own (new identity only when these change). */
+  windowIds: string[];
+  /** What the shortcuts do in a terminal, which depends on the window it is in. */
+  keyActionsFor: (sessionId: string) => TerminalKeyActions;
+  focusWindow: (sessionId: string) => void;
+  showToastInWindow: TerminalBridge['showToastInWindow'];
   settings: TerminalSettings;
   /** Colours and transparency (new identity only when these change). */
   terminalLook: TerminalLook;
@@ -68,7 +74,6 @@ interface TerminalInstancesOptions extends TerminalKeyActions {
   syntaxHighlightingRef: React.MutableRefObject<boolean>;
   activeSessionIdRef: React.MutableRefObject<string | null>;
   sessionsRef: React.MutableRefObject<SSHSession[]>;
-  searchInputRef: React.RefObject<HTMLInputElement>;
   scheduleFit: () => void;
   sendInputWithBroadcast: (originSession: SSHSession, data: string) => void;
   setContextMenu: (menu: { x: number; y: number; sessionId: string }) => void;
@@ -81,7 +86,7 @@ interface TerminalInstancesOptions extends TerminalKeyActions {
   highlightRules: HighlightRule[];
   onHighlightTrigger: (sessionId: string, rule: HighlightRule, match: string) => void;
   /** The user has selected something in a program with mouse support, which has not copied it. */
-  onProgramKeepsSelection: () => void;
+  onProgramKeepsSelection: (sessionId: string) => void;
   showWorkspace: (workspace: Workspace) => void;
 }
 
@@ -96,6 +101,7 @@ export function useTerminalInstances(options: TerminalInstancesOptions) {
     isVisible,
     isCovered,
     visibleIds,
+    windowIds,
     settings,
     terminalLook,
     renamingId,
@@ -108,8 +114,6 @@ export function useTerminalInstances(options: TerminalInstancesOptions) {
     syntaxHighlightingRef,
     activeSessionIdRef,
     sessionsRef,
-    isSearchOpenRef,
-    searchInputRef,
     scheduleFit,
     sendInputWithBroadcast,
     copyTextToClipboard,
@@ -125,6 +129,8 @@ export function useTerminalInstances(options: TerminalInstancesOptions) {
   latestRef.current = options;
   // One WebGL renderer per visible pane, keyed by session id.
   const webglAddonsRef = useRef<Map<string, WebglAddon>>(new Map());
+  const windowIdsRef = useRef(windowIds);
+  windowIdsRef.current = windowIds;
   // Latest theme for terminals created after a theme change.
   const terminalLookRef = useRef(terminalLook);
   terminalLookRef.current = terminalLook;
@@ -163,6 +169,8 @@ export function useTerminalInstances(options: TerminalInstancesOptions) {
       getCwd: (sessionId) => sessionMetaRef.current[sessionId]?.cwd ?? null,
       getWorkspace: () => latestRef.current.workspaceRef.current,
       showWorkspace: (workspace) => latestRef.current.showWorkspace(workspace),
+      focusWindow: (sessionId) => latestRef.current.focusWindow(sessionId),
+      showToastInWindow: (...args) => latestRef.current.showToastInWindow(...args),
     };
     return () => {
       terminalBridgeRef.current = null;
@@ -225,8 +233,11 @@ export function useTerminalInstances(options: TerminalInstancesOptions) {
     sessions.forEach((session) => {
       if (terminalInstances.current.has(session.id)) return;
 
-      const domElement = containerRefs.current.get(session.id);
-      if (!domElement) return;
+      const surface = containerRefs.current.get(session.id);
+      if (!surface) return;
+      const host = document.createElement('div');
+      host.className = 'h-full w-full min-w-0 min-h-0 overflow-hidden';
+      surface.appendChild(host);
 
       const highlighter = new SyntaxHighlighterSession({
         onTrigger: (rule, match) => latestRef.current.onHighlightTrigger(session.id, rule, match),
@@ -273,7 +284,7 @@ export function useTerminalInstances(options: TerminalInstancesOptions) {
       const serializeAddon = new SerializeAddon();
       term.loadAddon(serializeAddon);
 
-      term.open(domElement);
+      term.open(host);
 
       // Fitting is shared by all visible panes, including the backend resize.
       scheduleFit();
@@ -291,7 +302,7 @@ export function useTerminalInstances(options: TerminalInstancesOptions) {
       const selectionCopy = new SelectionCopy(term, {
         isEnabled: () => settingsRef.current.copyOnSelect,
         copy: (text) => latestRef.current.copyTextToClipboard(text, true),
-        onNothingCopied: () => latestRef.current.onProgramKeepsSelection(),
+        onNothingCopied: () => latestRef.current.onProgramKeepsSelection(session.id),
       });
       // OSC 52: clipboard writes only (queries are never answered), behind a setting or after a selection with the mouse.
       const osc52Disposable = term.parser.registerOscHandler(52, (data) => {
@@ -302,9 +313,12 @@ export function useTerminalInstances(options: TerminalInstancesOptions) {
         return true;
       });
 
+      /** Neither in the active tab nor in a window of its own. */
+      const isInBackground = () => activeSessionIdRef.current !== session.id && !windowIdsRef.current.includes(session.id);
+
       // Terminal bell indicator for background tabs
       const bellDisposable = term.onBell(() => {
-        if (activeSessionIdRef.current !== session.id) {
+        if (isInBackground()) {
           setBellSessionIds((prev) => {
             if (prev.has(session.id)) return prev;
             const next = new Set(prev);
@@ -323,15 +337,15 @@ export function useTerminalInstances(options: TerminalInstancesOptions) {
       // PuTTY-style Copy-on-Select & Configurable Right-Click
       const selectionDisposable = term.onSelectionChange(() => {
         // Avoid overwriting clipboard while typing inside ⌘F search box
-        if (isSearchOpenRef.current && document.activeElement === searchInputRef.current) return;
+        if (host.ownerDocument.activeElement?.hasAttribute('data-terminal-search')) return;
         selectionCopy.selected();
       });
       // Before xterm gets the press, and after it has handled the release, wherever that happens.
       const handleMouseDown = (e: MouseEvent) => {
         selectionCopy.pressed(e);
-        window.addEventListener('mouseup', (release) => setTimeout(() => selectionCopy.released(release)), { capture: true, once: true });
+        (host.ownerDocument.defaultView ?? window).addEventListener('mouseup', (release) => setTimeout(() => selectionCopy.released(release)), { capture: true, once: true });
       };
-      domElement.addEventListener('mousedown', handleMouseDown, true);
+      host.addEventListener('mousedown', handleMouseDown, true);
 
       const handleContextMenu = async (e: MouseEvent) => {
         e.preventDefault();
@@ -348,14 +362,14 @@ export function useTerminalInstances(options: TerminalInstancesOptions) {
           latestRef.current.pasteWithGuard(session.id, text);
         }
       };
-      domElement.addEventListener('contextmenu', handleContextMenu);
+      host.addEventListener('contextmenu', handleContextMenu);
       // „Einfügen“ in the menu bar: xterm would take the text without any question.
       const handleNativePaste = (e: ClipboardEvent) => {
         e.preventDefault();
         e.stopPropagation();
         latestRef.current.pasteWithGuard(session.id, e.clipboardData?.getData('text/plain') ?? '');
       };
-      domElement.addEventListener('paste', handleNativePaste, true);
+      host.addEventListener('paste', handleNativePaste, true);
 
       uiCleanupsRef.current.set(session.id, () => {
         selectionCopy.dispose();
@@ -364,12 +378,16 @@ export function useTerminalInstances(options: TerminalInstancesOptions) {
         titleDisposable.dispose();
         osc52Disposable.dispose();
         shellTracker.dispose();
-        domElement.removeEventListener('mousedown', handleMouseDown, true);
-        domElement.removeEventListener('contextmenu', handleContextMenu);
-        domElement.removeEventListener('paste', handleNativePaste, true);
+        host.removeEventListener('mousedown', handleMouseDown, true);
+        host.removeEventListener('contextmenu', handleContextMenu);
+        host.removeEventListener('paste', handleNativePaste, true);
       });
 
-      term.attachCustomKeyEventHandler(createTerminalKeyHandler(term, session.id, latestRef));
+      term.attachCustomKeyEventHandler(createTerminalKeyHandler(term, session.id, {
+        get current() {
+          return latestRef.current.keyActionsFor(session.id);
+        },
+      }));
 
       // Subscribe to incoming stream
       if (window.electronAPI) {
@@ -400,7 +418,7 @@ export function useTerminalInstances(options: TerminalInstancesOptions) {
             return;
           }
           term.write(formatted, acknowledge);
-          if (activeSessionIdRef.current !== session.id) {
+          if (isInBackground()) {
             setActivitySessionIds((prev) => {
               if (prev.has(session.id)) return prev;
               const next = new Set(prev);
@@ -429,7 +447,7 @@ export function useTerminalInstances(options: TerminalInstancesOptions) {
         }
       }
 
-      terminalInstances.current.set(session.id, { term, fit: fitAddon, serialize: serializeAddon, shell: shellTracker });
+      terminalInstances.current.set(session.id, { term, host, fit: fitAddon, serialize: serializeAddon, shell: shellTracker });
     });
 
     // Cleanup closed sessions
@@ -479,6 +497,7 @@ export function useTerminalInstances(options: TerminalInstancesOptions) {
         } catch {
           // Ignore
         }
+        instance.host.remove();
         terminalInstances.current.delete(id);
       }
     });
@@ -500,19 +519,17 @@ export function useTerminalInstances(options: TerminalInstancesOptions) {
     highlightersRef.current.forEach((highlighter) => highlighter.setRules(highlightRules));
   }, [highlightRules]);
 
-  // One WebglAddon per visible pane: switching focus between split panes neither disposes nor recreates a renderer.
+  // One WebglAddon per visible pane or window: switching focus between split panes neither disposes nor recreates a
+  // renderer.
   useEffect(() => {
     const addons = webglAddonsRef.current;
-    const visible = new Set(isVisible ? visibleIds : []);
+    const visible = new Set([...(isVisible ? visibleIds : []), ...windowIds]);
 
     addons.forEach((addon, id) => {
       const instance = terminalInstances.current.get(id);
       if (instance && visible.has(id)) return;
-      try {
-        addon.dispose();
-      } catch {
-        // Ignore
-      }
+      if (instance?.disposeRenderer) instance.disposeRenderer();
+      else addon.dispose();
       addons.delete(id);
       if (instance) {
         try {
@@ -522,8 +539,6 @@ export function useTerminalInstances(options: TerminalInstancesOptions) {
         }
       }
     });
-
-    if (!isVisible) return;
 
     visible.forEach((id) => {
       if (addons.has(id)) return;
@@ -548,13 +563,22 @@ export function useTerminalInstances(options: TerminalInstancesOptions) {
         });
         instance.term.loadAddon(webgl);
         addons.set(id, webgl);
+        instance.disposeRenderer = () => {
+          instance.disposeRenderer = undefined;
+          if (addons.get(id) === webgl) addons.delete(id);
+          try {
+            webgl.dispose();
+          } catch {
+            // Ignore
+          }
+        };
       } catch {
         // Fallback to standard renderer
       }
     });
 
     scheduleFit();
-  }, [visibleIds, isVisible, sessions.length]);
+  }, [visibleIds, windowIds, isVisible, sessions.length]);
 
   // Re-fit, repaint and refocus the active terminal on session switch, tab visibility change, after renaming a tab,
   // when a menu closes or once it is usable.
@@ -577,7 +601,8 @@ export function useTerminalInstances(options: TerminalInstancesOptions) {
     } catch {
       // Ignore
     }
-  }, [activeSessionId, isVisible, sessions.length, isActiveUsable, renamingId, menuAnchor]);
+    // `visibleIds`: a terminal takes the focus only once its pane is shown, which is later than the choice of the tab.
+  }, [activeSessionId, visibleIds, isVisible, sessions.length, isActiveUsable, renamingId, menuAnchor]);
 
   // Apply persistent Terminal Settings live to all terminal instances
   useEffect(() => {

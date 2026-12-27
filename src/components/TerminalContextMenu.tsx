@@ -10,6 +10,8 @@ import {
   Trash2,
   CopyPlus,
   Grid2x2,
+  SquareArrowOutDownLeft,
+  SquareArrowOutUpRight,
   KeyRound,
   SquareTerminal,
   TextSelect,
@@ -17,6 +19,10 @@ import {
 import { shortcutName } from '../utils/shortcuts';
 
 interface TerminalContextMenuProps {
+  /** Window the menu is in. */
+  view: Window;
+  /** That window has nothing but this terminal. */
+  isDetached: boolean;
   x: number;
   y: number;
   hasSelection: boolean;
@@ -37,10 +43,13 @@ interface TerminalContextMenuProps {
   onSplitColumns: () => void;
   onSplitRows: () => void;
   onSplitGrid: () => void;
+  onToggleWindow: () => void;
   onClose: () => void;
 }
 
 export const TerminalContextMenu: React.FC<TerminalContextMenuProps> = ({
+  view,
+  isDetached,
   x,
   y,
   hasSelection,
@@ -61,6 +70,7 @@ export const TerminalContextMenu: React.FC<TerminalContextMenuProps> = ({
   onSplitColumns,
   onSplitRows,
   onSplitGrid,
+  onToggleWindow,
   onClose,
 }) => {
   const menuRef = useRef<HTMLDivElement>(null);
@@ -74,16 +84,17 @@ export const TerminalContextMenu: React.FC<TerminalContextMenuProps> = ({
     const handleEsc = (e: KeyboardEvent) => {
       if (e.key === 'Escape') onClose();
     };
-    window.addEventListener('mousedown', handleOutside);
-    window.addEventListener('keydown', handleEsc);
+    view.addEventListener('mousedown', handleOutside);
+    view.addEventListener('keydown', handleEsc);
     return () => {
-      window.removeEventListener('mousedown', handleOutside);
-      window.removeEventListener('keydown', handleEsc);
+      view.removeEventListener('mousedown', handleOutside);
+      view.removeEventListener('keydown', handleEsc);
     };
-  }, [onClose]);
+  }, [view, onClose]);
 
-  const left = Math.min(x, window.innerWidth - 260);
-  const top = Math.min(y, window.innerHeight - 440);
+  // A window with a single terminal can be smaller than the menu.
+  const left = Math.max(4, Math.min(x, view.innerWidth - 260));
+  const top = Math.max(4, Math.min(y, view.innerHeight - (isDetached ? 390 : 470)));
 
   const Item: React.FC<{
     icon: React.ComponentType<{ className?: string }>;
@@ -113,8 +124,8 @@ export const TerminalContextMenu: React.FC<TerminalContextMenuProps> = ({
     <div
       ref={menuRef}
       role="menu"
-      style={{ position: 'fixed', left, top, zIndex: 1100 }}
-      className="w-60 bg-zinc-900 border border-zinc-700 rounded-xl shadow-2xl py-1 overflow-hidden"
+      style={{ position: 'fixed', left, top, zIndex: 1100, maxHeight: view.innerHeight - 8 }}
+      className="w-60 bg-zinc-900 border border-zinc-700 rounded-xl shadow-2xl py-1 overflow-x-hidden overflow-y-auto"
     >
       <Item icon={Copy} label="Kopieren" shortcut={shortcutName('⌘C', 'shell')} disabled={!hasSelection} onClick={onCopy} />
       <Item icon={Clipboard} label="Einfügen" shortcut={shortcutName('⌘V', 'shell')} onClick={onPaste} />
@@ -138,9 +149,19 @@ export const TerminalContextMenu: React.FC<TerminalContextMenuProps> = ({
       <div className="my-1 border-t border-zinc-800" />
       {!isConnected && <Item icon={RefreshCw} label="Neu verbinden" onClick={onReconnect} />}
       <Item icon={CopyPlus} label="Sitzung duplizieren" onClick={onDuplicate} />
-      <Item icon={SplitSquareHorizontal} label="Vertikal teilen" shortcut={shortcutName('⌘D', 'shell')} onClick={onSplitColumns} />
-      <Item icon={SplitSquareVertical} label="Horizontal teilen" shortcut={shortcutName('⌘⇧D', 'shell')} onClick={onSplitRows} />
-      <Item icon={Grid2x2} label="Raster 2×2" shortcut={shortcutName('⌘⌥G', 'shell')} onClick={onSplitGrid} />
+      <Item
+        icon={isDetached ? SquareArrowOutDownLeft : SquareArrowOutUpRight}
+        label={isDetached ? 'Zurück ins Hauptfenster' : 'In eigenes Fenster'}
+        shortcut={shortcutName('⌘⇧N', 'shell')}
+        onClick={onToggleWindow}
+      />
+      {!isDetached && (
+        <>
+          <Item icon={SplitSquareHorizontal} label="Vertikal teilen" shortcut={shortcutName('⌘D', 'shell')} onClick={onSplitColumns} />
+          <Item icon={SplitSquareVertical} label="Horizontal teilen" shortcut={shortcutName('⌘⇧D', 'shell')} onClick={onSplitRows} />
+          <Item icon={Grid2x2} label="Raster 2×2" shortcut={shortcutName('⌘⌥G', 'shell')} onClick={onSplitGrid} />
+        </>
+      )}
     </div>
   );
 };

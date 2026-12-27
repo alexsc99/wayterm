@@ -117,6 +117,7 @@ describe('Tastenkürzel auf Windows', () => {
     expect(mac(press('KeyS', 'Strg Umschalt'))).toBe('⌘⇧KeyD');
     expect(mac(press('KeyG', 'Strg Umschalt'))).toBe('⌘⌥KeyG');
     expect(mac(press('KeyL', 'Strg Umschalt'))).toBe('⌘⌥KeyP');
+    expect(mac(press('KeyN', 'Strg Umschalt'))).toBe('⌘⇧KeyN');
     expect(mac(press('ArrowUp', 'Strg Umschalt'))).toBe('⌘ArrowUp');
     expect(mac(press('KeyQ', 'Strg Umschalt'))).toBe('');
   });

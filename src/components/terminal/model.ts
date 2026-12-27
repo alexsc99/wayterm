@@ -5,6 +5,8 @@ import type { ShellIntegrationTracker } from './shellIntegration';
 
 export type TerminalNoticeTone = 'info' | 'warning' | 'error' | 'success';
 
+export type ShowToast = (message: string, type?: TerminalNoticeTone, duration?: number) => void;
+
 /** Imperative access to terminal instances for App-driven status lines (reconnect, restore). */
 export interface TerminalBridge {
   writeNotice: (sessionId: string, text: string, tone?: TerminalNoticeTone) => void;
@@ -19,6 +21,10 @@ export interface TerminalBridge {
   getWorkspace: () => Workspace;
   /** Shows tabs that are open already in this split view. */
   showWorkspace: (workspace: Workspace) => void;
+  /** Brings the window of a terminal that has its own to the front. */
+  focusWindow: (sessionId: string) => void;
+  /** Shows a message in the window of the terminal. False if it has none of its own. */
+  showToastInWindow: (sessionId: string, ...toast: Parameters<ShowToast>) => boolean;
 }
 
 /** Live facts the shell reported about a session. */
@@ -92,6 +98,10 @@ export interface Workspace {
 
 export interface TerminalInstance {
   term: Terminal;
+  /** Has the terminal in it and moves with it, also into another window. Belongs to no React component. */
+  host: HTMLDivElement;
+  /** Set while the terminal has a WebGL renderer, which belongs to one window. */
+  disposeRenderer?: () => void;
   fit: FitAddon;
   serialize: SerializeAddon;
   shell: ShellIntegrationTracker;

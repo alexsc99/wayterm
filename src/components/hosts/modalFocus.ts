@@ -3,21 +3,22 @@ import { useEffect, useRef, type KeyboardEvent, type RefObject } from 'react';
 /**
  * Focus for dialogs the user opens: it goes to the element marked with `data-initial-focus` (`select`: with its text
  * selected), and at the end back to where it was. The ref belongs around the dialog, which must not use `autoFocus`:
- * the former place would be lost.
+ * the former place would be lost. The dialog may be in another window than the page, whose elements are of other classes.
  */
 export function useModalFocus(isOpen: boolean): RefObject<HTMLDivElement> {
   const wrapperRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
     if (!isOpen) return;
-    const formerFocus = document.activeElement;
+    const page = wrapperRef.current?.ownerDocument ?? document;
+    const formerFocus = page.activeElement as HTMLElement | null;
     const first = wrapperRef.current?.querySelector<HTMLElement>('[data-initial-focus]');
     first?.focus();
-    if (first instanceof HTMLInputElement && first.dataset.initialFocus === 'select') first.select();
+    if (first?.matches('input') && first.dataset.initialFocus === 'select') (first as HTMLInputElement).select();
     return () => {
       // Somewhere else by now, e.g. in the terminal that was opened for a new host or in a login dialog.
-      if (document.activeElement !== document.body) return;
-      if (formerFocus instanceof HTMLElement && formerFocus.isConnected) formerFocus.focus();
+      if (page.activeElement !== page.body) return;
+      if (formerFocus?.isConnected) formerFocus.focus();
     };
   }, [isOpen]);
 

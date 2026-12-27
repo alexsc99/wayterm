@@ -34,6 +34,8 @@ export interface TerminalKeyActions {
   copyLastOutput: (sessionId: string) => void;
   sendPassword: (sessionId: string) => void;
   openCommandEditor: () => void;
+  /** Gives the terminal a window of its own, or takes it back into the main one. */
+  toggleWindow: (sessionId: string) => void;
 }
 
 /**
@@ -110,6 +112,14 @@ export function createTerminalKeyHandler(term: Terminal, sessionId: string, acti
       e.preventDefault();
       e.stopPropagation();
       actions.changeLayout(keys.shiftKey ? 'rows' : 'columns');
+      return false;
+    }
+
+    // Cmd+Shift+N: into a window of its own and back
+    if (keys.metaKey && keys.shiftKey && !keys.altKey && keys.code === 'KeyN') {
+      e.preventDefault();
+      e.stopPropagation();
+      actions.toggleWindow(sessionId);
       return false;
     }
 
@@ -224,6 +234,8 @@ interface GlobalShortcutActions {
   changeLayout: (layout: SplitLayout) => void;
   openSearchOverlay: () => void;
   setFontSize: FontSizeUpdate;
+  /** For the active terminal. */
+  toggleActiveWindow: () => void;
 }
 
 /** Window-level shortcuts while the terminal view is visible and xterm did not consume the key. */
@@ -251,6 +263,11 @@ export function useTerminalShortcuts(isVisible: boolean, actions: GlobalShortcut
       if (keys.metaKey && keys.altKey && !keys.shiftKey && keys.code === 'KeyG') {
         e.preventDefault();
         actions.changeLayout('grid');
+        return;
+      }
+      if (keys.metaKey && keys.shiftKey && !keys.altKey && keys.code === 'KeyN') {
+        e.preventDefault();
+        actions.toggleActiveWindow();
         return;
       }
       if (keys.metaKey && keys.code === 'KeyF') {

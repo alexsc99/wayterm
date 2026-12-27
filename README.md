@@ -19,6 +19,7 @@ Ob eine Datei unverändert ist, zeigt der Vergleich mit `SHA256SUMS.txt` aus dem
 ## Funktionen
 
 - **Terminals:** lokale Shell, SSH und serielle Verbindungen in Tabs, Split-Ansicht mit zwei, drei oder vier Bereichen (⌘D / ⌘⇧D / ⌘⌥G, Bereiche tauschen, Trenner per Doppelklick zurücksetzen), Suche, Befehlspalette (⌘⇧P)
+- **Eigene Fenster:** Einen Tab oder die Kopfzeile eines geteilten Bereichs aus dem Fenster ziehen, und das Terminal bekommt dort ein eigenes Fenster (auch ⌘⇧N oder der Knopf in der Werkzeugleiste). Die Sitzung läuft dabei ohne Unterbrechung weiter. Schließt du das eigene Fenster, kommt der Tab ins Hauptfenster zurück; ⌘W beendet die Sitzung wie sonst auch. Die eigenen Fenster gehören zum Hauptfenster und enden mit ihm, vorher fragt Wayterm nach. Nach einem Neustart liegen alle Tabs wieder im Hauptfenster.
 - **Tab-Gruppen:** offene Tabs samt Aufteilung unter einem Namen speichern und später alle zusammen wieder öffnen
 - **Hosts:** nach Namen sortiert, mit Gruppen, Farben und Favoriten, Startbefehl je Host (z. B. `tmux new -A -s main`). Produktivserver sind überall rot markiert, und mehrzeiliges Einfügen fragt dort immer nach.
 - **Sammelbefehl:** einen Befehl oder ein Snippet auf vielen Servern gleichzeitig ausführen, mit Ergebnis je Host
@@ -42,7 +43,7 @@ Gespeicherte Passwörter werden mit dem Schlüsselbund von macOS oder der Datens
 
 ## Unterschiede auf Windows
 
-- **Tastenkürzel:** Statt ⌘ gilt Strg. Im Terminal kommt Umschalt dazu, damit Strg+C, Strg+D und die anderen bei der Shell ankommen: Strg+Umschalt+T neuer Tab, +W schließen, +F suchen, +K leeren, +E Befehlseditor, +P Befehlspalette, +D und +S teilen, +G Raster, +A letzte Ausgabe kopieren, +L Passwort senden. Strg+C kopiert, wenn etwas markiert ist, und unterbricht sonst. Alt+Pfeil wechselt den Bereich. Die Kürzel stehen auch an den Knöpfen.
+- **Tastenkürzel:** Statt ⌘ gilt Strg. Im Terminal kommt Umschalt dazu, damit Strg+C, Strg+D und die anderen bei der Shell ankommen: Strg+Umschalt+T neuer Tab, +W schließen, +F suchen, +K leeren, +E Befehlseditor, +P Befehlspalette, +D und +S teilen, +G Raster, +N eigenes Fenster, +A letzte Ausgabe kopieren, +L Passwort senden. Strg+C kopiert, wenn etwas markiert ist, und unterbricht sonst. Alt+Pfeil wechselt den Bereich. Die Kürzel stehen auch an den Knöpfen.
 - **Lokales Terminal:** PowerShell 7, wenn sie installiert ist, sonst Windows PowerShell. Die Shell-Integration gibt es dort nicht, für SSH-Hosts aber schon.
 - **Dateien:** Laufwerke wechselst du in der Pfadzeile über „PC“. Zeichen, die Windows in Dateinamen nicht erlaubt, werden beim Herunterladen durch gleich aussehende ersetzt.
 - **ssh-agent:** Wayterm nutzt den Dienst „OpenSSH Authentication Agent“, wenn er läuft.
@@ -78,7 +79,7 @@ Die App ist nicht notarisiert; auf anderen Macs warnt Gatekeeper beim ersten Sta
 Version in `package.json` und `package-lock.json` erhöhen, den Text des Releases nach `.github/releases/v<Version>.md` schreiben, committen und einen Tag pushen:
 
 ```sh
-git tag v1.13.1 && git push origin v1.13.1
+git tag v1.14.0 && git push origin v1.14.0
 ```
 
 GitHub baut dann beide Versionen auf eigenen Rechnern und prüft sie (`.github/workflows/release.yml`). Das Release erscheint, sobald die Windows-Version fertig ist. Die Mac-Version kommt automatisch dazu, bis dahin steht ein Hinweis im Text des Releases.

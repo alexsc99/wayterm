@@ -190,6 +190,9 @@ contextBridge.exposeInMainWorld('electronAPI', {
   setWindowAppearance: (appearance: WindowAppearance) =>
     ipcRenderer.send('window:setAppearance', appearance),
   focusWindow: () => ipcRenderer.send('window:focus'),
+  focusTerminalWindow: (id: string) => ipcRenderer.send('terminalWindow:focus', id),
+  closeTerminalWindow: (id: string) => ipcRenderer.send('terminalWindow:close', id),
+  onTerminalWindowClosing: (callback: (id: string) => void) => subscribe('terminalWindow:closing', callback),
   // Synchronous: called from beforeunload, which cannot wait for a promise.
   replaceScrollbackSnapshots: (snapshots: Record<string, string>): boolean =>
     ipcRenderer.sendSync('scrollback:replaceAll', snapshots) === true,

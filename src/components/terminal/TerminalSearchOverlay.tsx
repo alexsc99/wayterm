@@ -35,6 +35,7 @@ export const TerminalSearchOverlay: React.FC<TerminalSearchOverlayProps> = ({
       <input
         ref={inputRef}
         type="text"
+        data-terminal-search
         aria-label="Im aktiven Terminal suchen"
         value={query}
         onChange={(e) => onQueryChange(e.target.value)}

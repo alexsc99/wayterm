@@ -1,4 +1,7 @@
-import { app, BrowserWindow, ipcMain, dialog, shell, Menu, screen, clipboard, nativeTheme, powerMonitor } from 'electron';
+import {
+  app, BrowserWindow, ipcMain, dialog, shell, Menu, screen, clipboard, nativeTheme, powerMonitor,
+  type BrowserWindowConstructorOptions,
+} from 'electron';
 import path from 'path';
 import fs from 'fs';
 import { LoginReply } from '../src/types';
@@ -24,6 +27,7 @@ import { BackupService } from './services/BackupService';
 import { DragOutService } from './services/DragOutService';
 import { deployKey } from './services/KeyDeployment';
 import { applyWindowAppearance, parseWindowAppearance } from './windowAppearance';
+import { TerminalWindows } from './terminalWindows';
 
 // The app was called "putty-plus" before the rename to Wayterm. Electron derives the user-data folder,
 // the log folder and the Keychain entry that protects stored passwords ("<name> Safe Storage") from this
@@ -38,7 +42,24 @@ const HEADER_HEIGHT = 40;
 // The same as `appId` in package.json. Without it Windows shows no notifications.
 if (IS_WINDOWS) app?.setAppUserModelId('com.wayterm.app');
 
+/** Title bar and transparency of every window. */
+const WINDOW_FRAME: BrowserWindowConstructorOptions = {
+  backgroundColor: '#09090b',
+  ...(IS_WINDOWS
+    ? { titleBarStyle: 'hidden', titleBarOverlay: { color: '#09090b', symbolColor: '#a1a1aa', height: HEADER_HEIGHT - 1 } }
+    // Centred in the header (App.tsx), where they are while the sidebar is collapsed.
+    : {
+      titleBarStyle: 'hiddenInset',
+      trafficLightPosition: { x: 12, y: 13 },
+      // Only a window made like this can be seen through later. Until then its background is opaque.
+      transparent: true,
+      // The blur stays while another app is in front.
+      visualEffectState: 'active',
+    }),
+};
+
 let win: BrowserWindow | null = null;
+let isQuitting = false;
 let hostStore: HostStore;
 let sshLinks: SshLinks;
 let loginDialogs: LoginDialogs;
@@ -53,6 +74,15 @@ let serverMonitor: ServerMonitor;
 let localLoad: LocalLoad;
 let backupService: BackupService;
 let dragOutService: DragOutService;
+const terminalWindows = new TerminalWindows({
+  frame: WINDOW_FRAME,
+  workAreaAt: (bounds) => screen.getDisplayMatching(bounds).workArea,
+  applyAppearance: (window, appearance) => applyWindowAppearance(window, appearance, IS_WINDOWS, HEADER_HEIGHT),
+  onOpened: (window) => {
+    if (IS_WINDOWS) handleWindowsKeys(window);
+  },
+  onClosing: (id) => sendToWindow('terminalWindow:closing', id),
+});
 /** Commands on servers that the user can cancel, by `runId`. */
 const runningCommands = new Map<string, AbortController>();
 
@@ -114,6 +144,21 @@ async function reloadWindow(ignoreCache: boolean): Promise<void> {
   }
   if (ignoreCache) target.webContents.reloadIgnoringCache();
   else target.webContents.reload();
+}
+
+/** The terminals in windows of their own end with the main window, which is easily taken for just one of them. */
+async function confirmClose(target: BrowserWindow): Promise<boolean> {
+  const count = terminalWindows.size;
+  const { response } = await dialog.showMessageBox(target, {
+    type: 'warning',
+    message: 'Hauptfenster schließen?',
+    detail: `${count === 1 ? 'Das Terminal im eigenen Fenster wird' : `Die ${count} Terminals in eigenen Fenstern werden`} dabei beendet, laufende Befehle brechen ab.`,
+    buttons: ['Abbrechen', 'Schließen'],
+    defaultId: 0,
+    cancelId: 0,
+    noLink: true,
+  });
+  return response === 1;
 }
 
 /** Windows needs no menu bar to copy and paste in text fields, and its shortcuts would get in the way of the shell. */
@@ -301,18 +346,7 @@ function createWindow() {
       : {}),
     minWidth: 960,
     minHeight: 600,
-    ...(IS_WINDOWS
-      ? { titleBarStyle: 'hidden' as const, titleBarOverlay: { color: '#09090b', symbolColor: '#a1a1aa', height: HEADER_HEIGHT - 1 } }
-      // Centred in the header (App.tsx), where they are while the sidebar is collapsed.
-      : {
-        titleBarStyle: 'hiddenInset' as const,
-        trafficLightPosition: { x: 12, y: 13 },
-        // Only a window made like this can be seen through later. Until then its background is opaque.
-        transparent: true,
-        // The blur stays while another app is in front.
-        visualEffectState: 'active' as const,
-      }),
-    backgroundColor: '#09090b',
+    ...WINDOW_FRAME,
     webPreferences: {
       preload: preloadPath,
       contextIsolation: true,
@@ -338,12 +372,12 @@ function createWindow() {
   if (IS_WINDOWS) handleWindowsKeys(win);
 
   const webContents = win.webContents;
-  // Web pages belong in the browser.
-  webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
+  terminalWindows.allowIn(win);
 
   // Reload or navigation discards all renderer state; shells and connections would be orphaned.
   webContents.on('did-start-navigation', (details) => {
     if (details.isMainFrame && !details.isSameDocument) {
+      terminalWindows.closeAll();
       teardownTerminalSessions();
     }
   });
@@ -351,6 +385,7 @@ function createWindow() {
   webContents.on('render-process-gone', (_event, details) => {
     logMainError('render-process-gone', `${details.reason} (exitCode ${details.exitCode})`);
     if (details.reason === 'clean-exit') return;
+    terminalWindows.closeAll();
     teardownTerminalSessions();
     const target = win;
     if (!target || target.isDestroyed()) return;
@@ -393,11 +428,22 @@ function createWindow() {
     win.loadFile(path.join(__dirname, '../dist/index.html'));
   }
 
-  win.on('close', () => {
+  let isCloseConfirmed = false;
+  win.on('close', (event) => {
     flushWindowState(win);
+    if (isQuitting || isCloseConfirmed || terminalWindows.size === 0) return;
+    event.preventDefault();
+    const target = win;
+    if (!target) return;
+    void confirmClose(target).then((isConfirmed) => {
+      if (!isConfirmed || target.isDestroyed()) return;
+      isCloseConfirmed = true;
+      target.close();
+    });
   });
 
   win.on('closed', () => {
+    terminalWindows.closeAll();
     teardownTerminalSessions();
     win = null;
     endUnusedConnections();
@@ -652,6 +698,9 @@ function registerIpcHandlers() {
     target.show();
     target.focus();
   });
+  // Windows with a single terminal, which the renderer opens itself.
+  ipcMain.on('terminalWindow:focus', (_, id: unknown) => terminalWindows.focus(id));
+  ipcMain.on('terminalWindow:close', (_, id: unknown) => terminalWindows.close(id));
   // Scrollback of open tabs: written synchronously from beforeunload, consumed once on restore.
   ipcMain.on('scrollback:replaceAll', (event, snapshots: unknown) => {
     try {
@@ -670,6 +719,7 @@ function registerIpcHandlers() {
     nativeTheme.themeSource = appearance.mode;
     const target = BrowserWindow.fromWebContents(event.sender);
     if (target) applyWindowAppearance(target, appearance, IS_WINDOWS, HEADER_HEIGHT);
+    terminalWindows.setAppearance(appearance);
   });
   // File Picker Dialogs. Since Electron 43 macOS no longer remembers the last folder and
   // dialogs without defaultPath open in Downloads, so the last used folder is tracked here.
@@ -712,7 +762,7 @@ function registerIpcHandlers() {
   ipcMain.handle(
     'dialog:saveTextFile',
     async (event, options: { defaultName: string; content: string; title?: string }) => {
-      const targetWin = BrowserWindow.fromWebContents(event.sender) || win;
+      const targetWin = terminalWindows.focused() || BrowserWindow.fromWebContents(event.sender) || win;
       if (!targetWin) return { saved: false };
       const res = await dialog.showSaveDialog(targetWin, {
         title: options?.title || 'Terminal-Verlauf speichern',
@@ -815,7 +865,7 @@ if (app) {
     const resolveHosts = () => hostStore.getHosts();
     loginDialogs = new LoginDialogs((dialogs) => sendToWindow('login:dialogs', dialogs));
     sshLinks = new SshLinks({
-      hostKeyVerifier: new HostKeyVerifier(() => win),
+      hostKeyVerifier: new HostKeyVerifier(() => terminalWindows.focused() ?? win),
       resolveHosts,
       dialogs: loginDialogs,
       onLogin: () => {
@@ -862,6 +912,8 @@ if (app) {
   });
 
   app.on('before-quit', () => {
+    isQuitting = true;
+    terminalWindows.closeAll();
     flushWindowState(win);
     teardownServices();
   });

@@ -1,8 +1,9 @@
 import React, { useEffect, useRef } from 'react';
-import { Laptop, Server, Cable, X, Plus, ChevronDown, Pencil, RefreshCw, Radio, Layers } from 'lucide-react';
+import { Laptop, Server, Cable, X, Plus, ChevronDown, Pencil, RefreshCw, Radio, Layers, SquareArrowOutDownLeft, SquareArrowOutUpRight } from 'lucide-react';
 import type { SSHHost, SSHSession } from '../../types';
 import { HOST_COLOR_CLASSES, HOST_COLOR_NAMES } from '../../utils/hostGroups';
 import { ProductionBadge } from '../hosts/ProductionBadge';
+import { dragOutProps } from './dragOut';
 import { describeReconnect, type PaneSessions, type SessionConnectionState } from './model';
 import { shortcutName } from '../../utils/shortcuts';
 
@@ -11,6 +12,11 @@ interface TerminalTabBarProps {
   /** Host of every SSH tab as it is saved now, by session id. */
   hostsBySession: ReadonlyMap<string, SSHHost>;
   activeSessionId: string | null;
+  /** Sessions with a window of their own. A click brings it to the front. */
+  detached: ReadonlyMap<string, unknown>;
+  /** `place`: where the tab was dragged to on the screen. */
+  onDetachSession: (id: string, place: { x: number; y: number }) => void;
+  onAttachSession: (id: string) => void;
   /** Session per split pane (row-major); null when the view is not split. */
   splitPanes: PaneSessions | null;
   /** Members of the active broadcast group; null when broadcast is off. */
@@ -39,6 +45,9 @@ export const TerminalTabBar: React.FC<TerminalTabBarProps> = ({
   sessions,
   hostsBySession,
   activeSessionId,
+  detached,
+  onDetachSession,
+  onAttachSession,
   splitPanes,
   broadcastIds,
   bellSessionIds,
@@ -77,8 +86,9 @@ export const TerminalTabBar: React.FC<TerminalTabBarProps> = ({
       <div ref={stripRef} role="tablist" aria-label="Terminal-Sitzungen" className="flex items-center gap-1 overflow-x-auto min-w-0 flex-1">
         {sessions.map((session) => {
           const isActive = session.id === activeSessionId;
-          const hasBell = !isActive && bellSessionIds.has(session.id);
-          const hasActivity = !isActive && activitySessionIds.has(session.id);
+          const isDetached = detached.has(session.id);
+          const hasBell = !isActive && !isDetached && bellSessionIds.has(session.id);
+          const hasActivity = !isActive && !isDetached && activitySessionIds.has(session.id);
           const state = connectionStates[session.id];
           const host = hostsBySession.get(session.id);
           const paneIndex = splitPanes ? splitPanes.indexOf(session.id) : -1;
@@ -90,6 +100,8 @@ export const TerminalTabBar: React.FC<TerminalTabBarProps> = ({
               key={session.id}
               ref={isActive ? activeTabRef : undefined}
               className={`group shrink-0 flex items-center gap-1 px-2 py-1 rounded-lg border transition-colors ${tabTone}`}
+              // While it is renamed the mouse selects text.
+              {...(isDetached || renamingId === session.id ? {} : dragOutProps(session.id, onDetachSession))}
               onMouseDown={(event) => {
                 // Suppress the middle-button autoscroll so the click can close the tab.
                 if (event.button === 1) event.preventDefault();
@@ -153,11 +165,16 @@ export const TerminalTabBar: React.FC<TerminalTabBarProps> = ({
                   role="tab"
                   aria-selected={isActive}
                   aria-label={`Sitzung ${session.title}${host?.isProduction ? ' (Produktivserver)' : ''}`}
-                  title={`${session.title} · Doppelklick zum Umbenennen`}
+                  title={isDetached ? `${session.title} · Klick zeigt das eigene Fenster` : `${session.title} · Doppelklick zum Umbenennen, aus dem Fenster ziehen für ein eigenes`}
                   onClick={() => onSelectSession(session.id)}
                   onDoubleClick={() => onBeginRename(session)}
                   className="max-w-[160px] truncate text-xs py-1 text-left cursor-pointer"
                 >{session.title}</button>
+              )}
+              {isDetached && (
+                <span title="In eigenem Fenster" aria-label="In eigenem Fenster" className="flex">
+                  <SquareArrowOutUpRight className="w-3 h-3 text-blue-300" />
+                </span>
               )}
               {host?.isProduction && <ProductionBadge />}
               {broadcastIds?.has(session.id) && (
@@ -170,6 +187,15 @@ export const TerminalTabBar: React.FC<TerminalTabBarProps> = ({
                   title={`In Bereich ${paneIndex + 1} sichtbar`}
                   className="shrink-0 text-[10px] leading-4 font-medium px-1 rounded bg-blue-600/20 text-blue-300"
                 >{paneIndex + 1}</span>
+              )}
+              {isDetached && (
+                <button
+                  type="button"
+                  aria-label={`Sitzung ${session.title} zurück ins Hauptfenster`}
+                  title="Zurück ins Hauptfenster"
+                  onClick={() => onAttachSession(session.id)}
+                  className="p-1 rounded hover:bg-zinc-700 cursor-pointer"
+                ><SquareArrowOutDownLeft className="w-3 h-3" /></button>
               )}
               <button
                 type="button"

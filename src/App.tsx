@@ -16,7 +16,7 @@ import { TunnelIndicator } from './components/TunnelIndicator';
 import { BackupModal } from './components/BackupModal';
 import { SavedWorkspaceDialog } from './components/terminal/SavedWorkspaceDialog';
 import type { SavedWorkspaceRequest } from './components/terminal/SavedWorkspacesMenu';
-import type { Workspace } from './components/terminal/model';
+import type { ShowToast, Workspace } from './components/terminal/model';
 import { HostCommandRunner } from './components/HostCommandRunner';
 import { SystemLoadIndicator } from './components/monitor/SystemLoadIndicator';
 import { ErrorBoundary } from './components/ErrorBoundary';
@@ -40,12 +40,11 @@ import { TunnelNotices } from './utils/tunnels';
 import { useAppearance } from './hooks/useAppearance';
 import { useLoginDialogs } from './hooks/useLoginDialogs';
 import { useSavedWorkspaces } from './hooks/useSavedWorkspaces';
-import { IS_WINDOWS, SYSTEM_WORDS } from './utils/platform';
+import { IS_WINDOWS, SYSTEM_WORDS, WINDOW_BUTTONS_WIDTH } from './utils/platform';
 import { shortcutKeys, shortcutName } from './utils/shortcuts';
+import type { WindowPlacement } from './utils/terminalWindow';
 
 const OPEN_SESSIONS_STORAGE_KEY = 'putty_plus_open_sessions';
-/** Room for the window buttons of macOS, which begin at `trafficLightPosition` (main.ts). */
-const WINDOW_BUTTONS_WIDTH = 84;
 const SIDEBAR_COLLAPSED_STORAGE_KEY = 'putty_plus_sidebar_collapsed';
 const AUTO_RECONNECT_DELAYS_S = [2, 4, 8, 16, 30];
 const AUTO_RECONNECT_MAX_ATTEMPTS = 10;
@@ -131,6 +130,10 @@ export const App: React.FC = () => {
   sessionsRef.current = sessions;
   const activeSessionIdRef = useRef(activeSessionId);
   activeSessionIdRef.current = activeSessionId;
+  // Sessions with a window of their own. None of them is the active one, which is in the main window.
+  const [detached, setDetached] = useState<ReadonlyMap<string, WindowPlacement>>(new Map());
+  const detachedRef = useRef(detached);
+  detachedRef.current = detached;
   const terminalBridgeRef = useRef<TerminalBridge | null>(null);
   // At most one job per tab; a tab without one is connected or given up. The state is their copy for rendering.
   const connectJobsRef = useRef(new Map<string, ConnectJob>());
@@ -183,6 +186,11 @@ export const App: React.FC = () => {
     // The reason of an error is often nowhere else, so there has to be time to read it.
     const readingTime = type === 'error' ? message.length * 60 : 0;
     setToasts((prev) => [...prev, { id, type, message, duration: Math.max(duration, readingTime) }]);
+  };
+
+  /** In the window of the session, if it has one of its own. */
+  const showSessionToast = (sessionId: string, ...toast: Parameters<ShowToast>) => {
+    if (!terminalBridgeRef.current?.showToastInWindow(sessionId, ...toast)) showToast(...toast);
   };
 
   // Stable, because a new function restarts the timers of all toasts.
@@ -438,13 +446,38 @@ export const App: React.FC = () => {
     endConnectJob(sessionId);
     setSessions((prev) => {
       const next = prev.filter((session) => session.id !== sessionId);
-      setActiveSessionId((current) =>
-        next.some((session) => session.id === current)
-          ? current
-          : next.length > 0 ? next[next.length - 1].id : null
-      );
+      const attached = next.filter(({ id }) => !detachedRef.current.has(id));
+      setActiveSessionId((current) => (attached.some(({ id }) => id === current) ? current : attached[attached.length - 1]?.id ?? null));
       return next;
     });
+    forgetWindow(sessionId);
+  };
+
+  // ── Terminals in windows of their own ──────────────────────────────────
+  const forgetWindow = (sessionId: string) => {
+    if (detachedRef.current.has(sessionId)) setDetached((prev) => new Map(Array.from(prev).filter(([id]) => id !== sessionId)));
+  };
+
+  const handleDetachSession = (sessionId: string, placement: WindowPlacement) => {
+    if (activeSessionIdRef.current === sessionId) {
+      // The next tab takes its place, or else the one before it.
+      const all = sessionsRef.current;
+      const index = all.findIndex(({ id }) => id === sessionId);
+      const isAttached = ({ id }: SSHSession) => id !== sessionId && !detachedRef.current.has(id);
+      setActiveSessionId((all.slice(index).find(isAttached) ?? all.slice(0, index).reverse().find(isAttached))?.id ?? null);
+    }
+    setDetached((prev) => new Map(prev).set(sessionId, placement));
+  };
+
+  const handleAttachSession = (sessionId: string) => {
+    forgetWindow(sessionId);
+    setActiveSessionId(sessionId);
+    setCurrentTab('terminal');
+  };
+
+  const handleSelectSession = (sessionId: string) => {
+    if (detachedRef.current.has(sessionId)) terminalBridgeRef.current?.focusWindow(sessionId);
+    else setActiveSessionId(sessionId);
   };
 
   const handleRenameSession = (id: string, title: string) => {
@@ -482,7 +515,7 @@ export const App: React.FC = () => {
     // Whoever is still looking at it gets back to where they have opened it.
     if (activeSessionIdRef.current === newSession.id) {
       setCurrentTab((tab) => (tab === 'terminal' ? currentTab : tab));
-      setActiveSessionId(formerSessionId);
+      setActiveSessionId(formerSessionId && detachedRef.current.has(formerSessionId) ? null : formerSessionId);
     }
     removeTerminalSession(newSession.id);
   };
@@ -598,10 +631,10 @@ export const App: React.FC = () => {
       setSessions((prev) =>
         prev.map((s) => (s.id === sessionId ? { ...s, connected: true } : s))
       );
-      showToast(`Sitzung "${target.title}" neu verbunden.`, 'success', 2500);
+      showSessionToast(sessionId, `Sitzung "${target.title}" neu verbunden.`, 'success', 2500);
     } catch (err: unknown) {
       const message = err instanceof Error ? err.message : String(err);
-      showToast(`Neuverbindung fehlgeschlagen: ${message}`, 'error');
+      showSessionToast(sessionId, `Neuverbindung fehlgeschlagen: ${message}`, 'error');
     }
   };
 
@@ -610,10 +643,10 @@ export const App: React.FC = () => {
     const wasWaitingForLogin = connectJobsRef.current.get(target.id)?.state.phase === 'login';
     const job = startConnectJob(target.id, { phase: 'connecting' });
     try {
-      if (await connectTab(target, host, job)) showToast(`Sitzung "${target.title}" neu verbunden.`, 'success', 2500);
+      if (await connectTab(target, host, job)) showSessionToast(target.id, `Sitzung "${target.title}" neu verbunden.`, 'success', 2500);
     } catch (err: unknown) {
       const message = err instanceof Error ? err.message : String(err);
-      showToast(`Neuverbindung fehlgeschlagen: ${message}`, 'error');
+      showSessionToast(target.id, `Neuverbindung fehlgeschlagen: ${message}`, 'error');
     }
     if (connectJobsRef.current.get(target.id) !== job) return;
     if (wasWaitingForLogin) startConnectJob(target.id, { phase: 'login' });
@@ -960,6 +993,21 @@ export const App: React.FC = () => {
     return unsubscribe;
   }, []);
 
+  // The dialogs of a login are in the main window. Whoever connects from another one is taken there and back.
+  const loginOriginRef = useRef<string | null>(null);
+  const isLoginOpen = !!loginDialog;
+  useEffect(() => {
+    if (isLoginOpen) {
+      const waiting = Array.from(detachedRef.current.keys()).find((id) => connectJobsRef.current.get(id)?.state.phase === 'connecting');
+      if (!waiting) return;
+      loginOriginRef.current = waiting;
+      window.electronAPI?.focusWindow();
+    } else if (loginOriginRef.current) {
+      terminalBridgeRef.current?.focusWindow(loginOriginRef.current);
+      loginOriginRef.current = null;
+    }
+  }, [isLoginOpen]);
+
   // Remember the sidebar state across launches
   useEffect(() => {
     try {
@@ -1232,7 +1280,10 @@ export const App: React.FC = () => {
               <TerminalView
                 sessions={sessions}
                 activeSessionId={activeSessionId}
-                onSelectSession={setActiveSessionId}
+                onSelectSession={handleSelectSession}
+                detached={detached}
+                onDetachSession={handleDetachSession}
+                onAttachSession={handleAttachSession}
                 onCloseSession={handleCloseTerminal}
                 onRenameSession={handleRenameSession}
                 onReconnectSession={handleReconnectSession}
@@ -1436,7 +1487,7 @@ export const App: React.FC = () => {
           onOpenSerialModal={() => setIsSerialModalOpen(true)}
           onSelectTab={setCurrentTab}
           activeSessions={sessions}
-          onSelectSession={setActiveSessionId}
+          onSelectSession={handleSelectSession}
           savedWorkspaces={savedWorkspaces}
           onOpenSavedWorkspace={handleOpenSavedWorkspace}
           onSaveWorkspace={() => setWorkspaceRequest({ action: 'save' })}

@@ -1,4 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import type { SearchAddon } from '@xterm/addon-search';
 import type { TerminalLook } from '../utils/background';
 import '@xterm/xterm/css/xterm.css';
@@ -14,7 +15,7 @@ import { TerminalContextMenu } from './TerminalContextMenu';
 import { MultilinePasteModal } from './MultilinePasteModal';
 import { SnippetVariablesModal } from './SnippetVariablesModal';
 import { HighlightRulesModal } from './HighlightRulesModal';
-import type { Pane, SessionConnectionState, SessionMeta, TerminalBridge, TerminalInstance } from './terminal/model';
+import type { Pane, SessionConnectionState, SessionMeta, ShowToast, TerminalBridge, TerminalInstance, Workspace } from './terminal/model';
 import type { FinishedCommand } from './terminal/shellIntegration';
 import { TerminalTabBar } from './terminal/TerminalTabBar';
 import { TerminalToolbar } from './terminal/TerminalToolbar';
@@ -22,6 +23,8 @@ import { NewSessionMenu } from './terminal/NewSessionMenu';
 import { SavedWorkspacesMenu, type SavedWorkspaceRequest } from './terminal/SavedWorkspacesMenu';
 import { TerminalSearchOverlay } from './terminal/TerminalSearchOverlay';
 import { SessionPane } from './terminal/SessionPane';
+import { DetachedTerminal, type TerminalWindowActions } from './terminal/DetachedTerminal';
+import { INITIAL_WORKSPACE } from './terminal/workspace';
 import { EmptyPane, PaneHeader, SplitDivider } from './terminal/SplitPanes';
 import { BroadcastPopover } from './terminal/BroadcastPopover';
 import { CommandEditorPanel } from './terminal/CommandEditorPanel';
@@ -33,13 +36,22 @@ import { useAnchoredMenu } from '../hooks/useAnchoredMenu';
 import { FORCE_SELECTION_KEY } from './terminal/selectionCopy';
 import { useTerminalClipboard } from '../hooks/useTerminalClipboard';
 import { useTerminalInstances } from '../hooks/useTerminalInstances';
-import { useTerminalShortcuts } from '../hooks/useTerminalShortcuts';
+import { useTerminalShortcuts, type TerminalKeyActions } from '../hooks/useTerminalShortcuts';
+import { useTerminalWindows } from '../hooks/useTerminalWindows';
 import type { WithCredentials } from '../hooks/useLoginDialogs';
 import { SETTINGS_IMPORTED_EVENT } from '../utils/settingsImport';
+import type { WindowPlacement } from '../utils/terminalWindow';
 import { ServerMonitorPanel } from './monitor/ServerMonitorPanel';
 
 /** Minimum gap between two notifications of the same highlight trigger in one session. */
 const TRIGGER_COOLDOWN_MS = 10_000;
+
+/** Height of the header of a window with a single terminal (DetachedTerminal.tsx). */
+const WINDOW_HEADER_HEIGHT = 40;
+/** From the corner of such a window to the pointer that has dragged a tab there: in the middle of the header. */
+const GRAB_POINT = { x: 160, y: 20 };
+/** There are no panes in such a window. */
+const NO_PANES: { current: Workspace } = { current: INITIAL_WORKSPACE };
 
 /** Command editor history bucket: per saved host, per serial port, one for all local shells. */
 const historyKeyFor = (session: SSHSession) =>
@@ -49,15 +61,20 @@ export type { TerminalNoticeTone, TerminalBridge, SessionConnectionState } from 
 
 interface TerminalViewProps {
   sessions: SSHSession[];
+  /** One without a window of its own. */
   activeSessionId: string | null;
   onSelectSession: (id: string) => void;
+  /** Sessions with a window of their own, and where it opens. */
+  detached: ReadonlyMap<string, WindowPlacement>;
+  onDetachSession: (id: string, placement: WindowPlacement) => void;
+  onAttachSession: (id: string) => void;
   onCloseSession: (id: string) => void;
   onRenameSession: (id: string, title: string) => void;
   onReconnectSession?: (id: string) => void;
   /** `cwd`: working directory reported by the shell, to start the copy there. */
   onDuplicateSession?: (id: string, cwd?: string) => void;
   onOpenCommandPalette?: () => void;
-  onShowToast?: (message: string, type?: 'success' | 'error' | 'warning' | 'info', duration?: number) => void;
+  onShowToast?: ShowToast;
   hosts: SSHHost[];
   onNewSessionFromHost: (host: SSHHost) => void;
   onNewLocalSession: () => void;
@@ -89,6 +106,9 @@ export const TerminalView: React.FC<TerminalViewProps> = ({
   sessions,
   activeSessionId,
   onSelectSession,
+  detached,
+  onDetachSession,
+  onAttachSession,
   onCloseSession,
   onRenameSession,
   onReconnectSession,
@@ -130,6 +150,8 @@ export const TerminalView: React.FC<TerminalViewProps> = ({
   const onOpenCommandPaletteRef = useRef(onOpenCommandPalette);
   const onShowToastRef = useRef(onShowToast);
   const isVisibleRef = useRef(isVisible);
+  const detachedRef = useRef(detached);
+  const onDetachSessionRef = useRef(onDetachSession);
   activeSessionIdRef.current = activeSessionId;
   sessionsRef.current = sessions;
   onSelectSessionRef.current = onSelectSession;
@@ -138,6 +160,34 @@ export const TerminalView: React.FC<TerminalViewProps> = ({
   onOpenCommandPaletteRef.current = onOpenCommandPalette;
   onShowToastRef.current = onShowToast;
   isVisibleRef.current = isVisible;
+  detachedRef.current = detached;
+  onDetachSessionRef.current = onDetachSession;
+
+  const windowActionsRef = useRef<Map<string, TerminalWindowActions>>(new Map());
+  const focusMainWindow = () => window.electronAPI?.focusWindow();
+  const attachSession = (id: string) => {
+    onAttachSession(id);
+    focusMainWindow();
+  };
+  const { terminalWindows, focusWindow } = useTerminalWindows(detached, {
+    onClosing: attachSession,
+    onFailed: (id) => {
+      onAttachSession(id);
+      onShowToast?.('Das eigene Fenster konnte nicht geöffnet werden.', 'error');
+    },
+  });
+  const windowIds = useMemo(() => Array.from(terminalWindows.keys()), [terminalWindows]);
+  /** The user is looking at the window that this session has for itself. */
+  const isWindowInFront = (sessionId: string) => terminalWindows.get(sessionId)?.view.document.hasFocus() === true;
+  const showToastInWindow: TerminalBridge['showToastInWindow'] = (sessionId, ...toast) => {
+    const actions = windowActionsRef.current.get(sessionId);
+    actions?.showToast(...toast);
+    return actions !== undefined;
+  };
+  /** Where the user sees it: next to the terminal it is about. */
+  const showToastFor = (sessionId: string, ...toast: Parameters<ShowToast>) => {
+    if (!showToastInWindow(sessionId, ...toast)) onShowToastRef.current?.(...toast);
+  };
 
   const {
     workspace,
@@ -160,6 +210,7 @@ export const TerminalView: React.FC<TerminalViewProps> = ({
     paneStyle,
   } = useSplitWorkspace({
     sessions,
+    detached,
     activeSessionId,
     isVisible,
     activeSessionIdRef,
@@ -217,11 +268,11 @@ export const TerminalView: React.FC<TerminalViewProps> = ({
   const workspacesMenu = useAnchoredMenu(rootContainerRef, focusPaneOrTrigger);
   const { copiedBadgeVisible, copyTextToClipboard, readTextFromClipboard } = useTerminalClipboard();
   const hasSelectionHintRef = useRef(false);
-  const handleProgramKeepsSelection = () => {
+  const handleProgramKeepsSelection = (sessionId: string) => {
     // Once is enough to know it, and not every drag wants to select something.
     if (hasSelectionHintRef.current) return;
     hasSelectionHintRef.current = true;
-    onShowToast?.(`Nichts kopiert: Das Programm im Terminal nutzt die Maus selbst. Halte beim Markieren ${FORCE_SELECTION_KEY} gedrückt.`, 'info', 8000);
+    showToastFor(sessionId, `Nichts kopiert: Das Programm im Terminal nutzt die Maus selbst. Halte beim Markieren ${FORCE_SELECTION_KEY} gedrückt.`, 'info', 8000);
   };
 
   // Snippets, Broadcast, Settings Popover, Context Menu, Multiline Paste, Tab Activity
@@ -292,6 +343,10 @@ export const TerminalView: React.FC<TerminalViewProps> = ({
   }, [activeSessionId]);
 
   const selectSession = (id: string, focusTerminal = false) => {
+    if (detachedRef.current.has(id)) {
+      focusWindow(id);
+      return;
+    }
     selectWorkspaceSession(id);
     if (focusTerminal) {
       requestAnimationFrame(() => {
@@ -299,6 +354,20 @@ export const TerminalView: React.FC<TerminalViewProps> = ({
       });
     }
   };
+
+  /** Gives the terminal a window of its own, as large as it is here. `place`: of the pointer that has dragged it there. */
+  const detachSession = (id: string, place?: { x: number; y: number }) => {
+    if (detachedRef.current.has(id)) return;
+    const surface = containerRefs.current.get(id)?.parentElement;
+    const area = surface?.clientWidth ? surface : viewportRef.current;
+    cancelRename();
+    onDetachSessionRef.current(id, {
+      width: area?.clientWidth || 900,
+      height: (area?.clientHeight || 520) + WINDOW_HEADER_HEIGHT,
+      ...(place && { x: place.x - GRAB_POINT.x, y: place.y - GRAB_POINT.y }),
+    });
+  };
+  const toggleWindow = (id: string) => (detachedRef.current.has(id) ? attachSession(id) : detachSession(id));
 
   const openSessionMenu = (anchor: HTMLElement, pane = workspaceRef.current.focused) => {
     focusPane(pane);
@@ -374,7 +443,7 @@ export const TerminalView: React.FC<TerminalViewProps> = ({
       title: 'Terminal-Verlauf speichern',
     });
     if (res?.saved) {
-      onShowToastRef.current?.('Terminal-Verlauf erfolgreich gespeichert.', 'success', 3000);
+      showToastFor(sessionId, 'Terminal-Verlauf erfolgreich gespeichert.', 'success', 3000);
     }
   };
 
@@ -442,9 +511,10 @@ export const TerminalView: React.FC<TerminalViewProps> = ({
     setIsOpen(true);
   };
 
-  const switchSessionByKey = (event: KeyboardEvent) => {
+  /** `fromId`: the terminal with the focus. */
+  const switchSessionByKey = (event: KeyboardEvent, fromId = activeSessionIdRef.current) => {
     const all = sessionsRef.current;
-    const currentIndex = all.findIndex((session) => session.id === activeSessionIdRef.current);
+    const currentIndex = all.findIndex((session) => session.id === fromId);
     let index: number | null = null;
     if (event.ctrlKey && !event.metaKey && event.key === 'Tab') {
       index = (currentIndex + (event.shiftKey ? -1 : 1) + all.length) % all.length;
@@ -456,7 +526,10 @@ export const TerminalView: React.FC<TerminalViewProps> = ({
     if (index === null) return false;
     event.preventDefault();
     event.stopPropagation();
-    if (all[index]) selectSession(all[index].id, true);
+    const target = all[index];
+    if (!target || target.id === fromId) return true;
+    if (fromId && detached.has(fromId) && !detached.has(target.id)) focusMainWindow();
+    selectSession(target.id, true);
     return true;
   };
 
@@ -478,22 +551,25 @@ export const TerminalView: React.FC<TerminalViewProps> = ({
     }
   };
 
+  /** From somewhere else, such as a notification. */
+  const showSession = (sessionId: string) => {
+    if (!detachedRef.current.has(sessionId)) onShowTerminal?.();
+    selectSession(sessionId, true);
+  };
+
   const notifyOrToast = (sessionId: string, title: string, body: string) => {
-    const seen = isVisibleRef.current && document.hasFocus() && workspaceRef.current.panes.includes(sessionId);
+    const seen = isWindowInFront(sessionId) || (isVisibleRef.current && document.hasFocus() && workspaceRef.current.panes.includes(sessionId));
     if (seen) {
-      onShowToastRef.current?.(`${title}: ${body}`, 'info', 5000);
+      showToastFor(sessionId, `${title}: ${body}`, 'info', 5000);
       return;
     }
-    showDesktopNotification(title, body, () => {
-      onShowTerminal?.();
-      selectSession(sessionId, true);
-    });
+    showDesktopNotification(title, body, () => showSession(sessionId));
   };
 
   const handleCommandFinished = (sessionId: string, command: FinishedCommand) => {
     const current = settingsRef.current;
     if (!current.notifyLongCommands || command.durationMs < current.longCommandSeconds * 1000) return;
-    const isFrontmost = isVisibleRef.current && document.hasFocus() && activeSessionIdRef.current === sessionId;
+    const isFrontmost = isWindowInFront(sessionId) || (isVisibleRef.current && document.hasFocus() && activeSessionIdRef.current === sessionId);
     if (isFrontmost) return;
     const session = sessionsRef.current.find((s) => s.id === sessionId);
     const status = command.exitCode === 0 ? 'erfolgreich' : `mit Exit-Status ${command.exitCode}`;
@@ -501,8 +577,7 @@ export const TerminalView: React.FC<TerminalViewProps> = ({
       `Befehl beendet – ${session?.title ?? 'Terminal'}`,
       `${command.commandLine || 'Befehl'}\n${status} nach ${formatDuration(command.durationMs)}`,
       () => {
-        onShowTerminal?.();
-        selectSession(sessionId, true);
+        showSession(sessionId);
       }
     );
   };
@@ -526,9 +601,9 @@ export const TerminalView: React.FC<TerminalViewProps> = ({
   const copyLastOutput = (sessionId: string) => {
     const output = terminalInstances.current.get(sessionId)?.shell.lastOutput() ?? null;
     if (output === null) {
-      onShowToastRef.current?.('Keine Befehlsmarken vorhanden – Shell-Integration ist in dieser Sitzung nicht aktiv.', 'warning', 4000);
+      showToastFor(sessionId, 'Keine Befehlsmarken vorhanden – Shell-Integration ist in dieser Sitzung nicht aktiv.', 'warning', 4000);
     } else if (!output) {
-      onShowToastRef.current?.('Der letzte Befehl hat keine Ausgabe erzeugt.', 'info', 3000);
+      showToastFor(sessionId, 'Der letzte Befehl hat keine Ausgabe erzeugt.', 'info', 3000);
     } else {
       void copyTextToClipboard(output, true);
     }
@@ -539,7 +614,7 @@ export const TerminalView: React.FC<TerminalViewProps> = ({
     const session = sessionsRef.current.find((s) => s.id === sessionId);
     const password = session?.type === 'ssh' ? session.host?.password : undefined;
     if (!session?.connected || !password) {
-      onShowToastRef.current?.('Für diese Sitzung ist kein Passwort gespeichert.', 'warning', 3500);
+      showToastFor(sessionId, 'Für diese Sitzung ist kein Passwort gespeichert.', 'warning', 3500);
       return;
     }
     sendInputToSession(session, `${password}\r`);
@@ -556,13 +631,17 @@ export const TerminalView: React.FC<TerminalViewProps> = ({
     requestAnimationFrame(focusActiveTerminal);
   };
 
-  const sendFromCommandEditor = (text: string) => {
-    const session = sessionsRef.current.find((s) => s.id === activeSessionIdRef.current);
+  const sendCommand = (sessionId: string | null, text: string) => {
+    const session = sessionsRef.current.find((s) => s.id === sessionId);
     if (!session) return;
     sendInputWithBroadcast(session, `${text.replace(/\r?\n/g, '\r')}\r`);
   };
 
-  const duplicateSession = (sessionId: string) => onDuplicateSession?.(sessionId, sessionMetaRef.current[sessionId]?.cwd);
+  const duplicateSession = (sessionId: string) => {
+    onDuplicateSession?.(sessionId, sessionMetaRef.current[sessionId]?.cwd);
+    // The copy opens there.
+    if (detached.has(sessionId)) focusMainWindow();
+  };
 
   useEffect(() => {
     if (!isVisible) {
@@ -572,7 +651,59 @@ export const TerminalView: React.FC<TerminalViewProps> = ({
     }
   }, [isVisible]);
 
+  const keyActions: TerminalKeyActions = {
+    switchSessionByKey,
+    onOpenCommandPaletteRef,
+    changeLayout,
+    workspaceRef,
+    focusPane: focusPaneFromKeyboard,
+    copyTextToClipboard,
+    readTextFromClipboard,
+    pasteWithGuard,
+    onNewLocalSessionRef,
+    onCloseSessionRef,
+    openSearchOverlay,
+    closeSearchOverlay,
+    isSearchOpenRef,
+    setFontSize,
+    jumpToPrompt,
+    copyLastOutput,
+    sendPassword,
+    openCommandEditor,
+    toggleWindow,
+  };
+
+  /** In a window with a single terminal the same keys work, on this window or by going to the main one. */
+  const keyActionsFor = (sessionId: string): TerminalKeyActions => {
+    const actions = windowActionsRef.current.get(sessionId);
+    if (!actions) return keyActions;
+    const inMainWindow = (action: (() => void) | undefined) => ({
+      current: () => {
+        focusMainWindow();
+        action?.();
+      },
+    });
+    return {
+      ...keyActions,
+      switchSessionByKey: (event) => switchSessionByKey(event, sessionId),
+      onOpenCommandPaletteRef: inMainWindow(onOpenCommandPalette),
+      onNewLocalSessionRef: inMainWindow(onNewLocalSession),
+      changeLayout: () => actions.showToast('Teilen geht nur im Hauptfenster.'),
+      workspaceRef: NO_PANES,
+      focusPane: () => {},
+      openSearchOverlay: actions.openSearch,
+      closeSearchOverlay: actions.closeSearch,
+      isSearchOpenRef: actions.isSearchOpenRef,
+      openCommandEditor: actions.openCommandEditor,
+    };
+  };
+
   useTerminalInstances({
+    ...keyActions,
+    keyActionsFor,
+    windowIds,
+    focusWindow,
+    showToastInWindow,
     sessions,
     activeSessionId,
     isVisible,
@@ -590,26 +721,11 @@ export const TerminalView: React.FC<TerminalViewProps> = ({
     syntaxHighlightingRef,
     activeSessionIdRef,
     sessionsRef,
-    searchInputRef,
     scheduleFit,
     sendInputWithBroadcast,
     setContextMenu,
     setBellSessionIds,
     setActivitySessionIds,
-    switchSessionByKey,
-    onOpenCommandPaletteRef,
-    changeLayout,
-    workspaceRef,
-    focusPane: focusPaneFromKeyboard,
-    copyTextToClipboard,
-    readTextFromClipboard,
-    pasteWithGuard,
-    onNewLocalSessionRef,
-    onCloseSessionRef,
-    openSearchOverlay,
-    closeSearchOverlay,
-    isSearchOpenRef,
-    setFontSize,
     sessionMetaRef,
     updateSessionMeta,
     onCommandFinished: handleCommandFinished,
@@ -617,10 +733,6 @@ export const TerminalView: React.FC<TerminalViewProps> = ({
     onHighlightTrigger: handleHighlightTrigger,
     onProgramKeepsSelection: handleProgramKeepsSelection,
     showWorkspace,
-    jumpToPrompt,
-    copyLastOutput,
-    sendPassword,
-    openCommandEditor,
   });
 
   useTerminalShortcuts(isVisible, {
@@ -631,6 +743,9 @@ export const TerminalView: React.FC<TerminalViewProps> = ({
     changeLayout,
     openSearchOverlay,
     setFontSize,
+    toggleActiveWindow: () => {
+      if (activeSessionIdRef.current) toggleWindow(activeSessionIdRef.current);
+    },
   });
 
   // Re-run search if active session changes while search overlay is open
@@ -652,6 +767,7 @@ export const TerminalView: React.FC<TerminalViewProps> = ({
         : sessions,
     [sessions, sessionMeta, settings.useServerTitle]
   );
+  const attachedDisplaySessions = displaySessions.filter(({ id }) => !detached.has(id));
   const activeMeta = activeSessionId ? sessionMeta[activeSessionId] : undefined;
   // Sessions keep the host they were opened with; its marks may have changed since.
   const hostsBySession = useMemo(() => {
@@ -678,7 +794,8 @@ export const TerminalView: React.FC<TerminalViewProps> = ({
       sessionId={sessionId}
       isProduction={isProductionSession(sessionId)}
       isFocused={workspace.focused === pane}
-      sessions={displaySessions}
+      sessions={attachedDisplaySessions}
+      onDetachSession={detachSession}
       onFocusPane={focusPane}
       onChooseSession={assignSessionToPane}
       onOpenSessionMenu={openSessionMenu}
@@ -689,6 +806,12 @@ export const TerminalView: React.FC<TerminalViewProps> = ({
       }}
     />
   );
+
+  /** Dialogs and menus of a terminal appear in the window it is in. */
+  const inWindowOf = (sessionId: string, element: React.ReactElement) => {
+    const own = terminalWindows.get(sessionId);
+    return own ? createPortal(element, own.root) : element;
+  };
 
   return (
     <div
@@ -705,6 +828,9 @@ export const TerminalView: React.FC<TerminalViewProps> = ({
         hostsBySession={hostsBySession}
         broadcastIds={broadcastActive ? broadcastIds : null}
         activeSessionId={activeSessionId}
+        detached={detached}
+        onDetachSession={detachSession}
+        onAttachSession={attachSession}
         splitPanes={isSplit ? workspace.panes : null}
         bellSessionIds={bellSessionIds}
         activitySessionIds={activitySessionIds}
@@ -752,6 +878,7 @@ export const TerminalView: React.FC<TerminalViewProps> = ({
         isSettingsOpen={isSettingsOpen}
         onToggleSettings={() => togglePopover(isSettingsOpen, setIsSettingsOpen)}
         onSwapPanes={swapPanes}
+        onDetachSession={detachSession}
         onOpenAppearance={onOpenAppearance}
         isMonitorOpen={isMonitorOpen}
         onToggleMonitor={onToggleMonitor}
@@ -813,6 +940,8 @@ export const TerminalView: React.FC<TerminalViewProps> = ({
           )}
 
           {sessions.map((session) => {
+            // Below, once its window is open.
+            if (detached.has(session.id)) return null;
             const index = workspace.panes.indexOf(session.id);
             const visible = index >= 0;
             const pane = Math.max(0, index);
@@ -883,13 +1012,55 @@ export const TerminalView: React.FC<TerminalViewProps> = ({
         )}
       </div>
 
+      {displaySessions.map((session) => {
+        const own = terminalWindows.get(session.id);
+        const isMirrored = broadcastActive && broadcastIds.has(session.id);
+        return own && createPortal(
+          <DetachedTerminal
+            session={session}
+            host={hostsBySession.get(session.id)}
+            view={own.view}
+            background={terminalLook.background}
+            highlightBroadcast={isMirrored}
+            copiedBadgeVisible={copiedBadgeVisible}
+            connectionState={connectionStates[session.id]}
+            terminalInstances={terminalInstances}
+            searchAddonsRef={searchAddonsRef}
+            containerRefs={containerRefs}
+            actionsRef={windowActionsRef}
+            surfaceRef={surfaceRef(session.id)}
+            scheduleFit={scheduleFit}
+            commandEditor={{
+              historyKey: historyKeyFor(session),
+              broadcastCount: isMirrored ? broadcastIds.size : 1,
+              isProduction: productionTargets(session.id).length > 0,
+              onSend: (text) => sendCommand(session.id, text),
+            }}
+            onAttach={() => attachSession(session.id)}
+            onOpenAppearance={onOpenAppearance && (() => {
+              focusMainWindow();
+              onOpenAppearance();
+            })}
+            onReconnect={onReconnectSession && (() => onReconnectSession(session.id))}
+            onCancelConnect={onCancelConnect && (() => onCancelConnect(session.id))}
+            onDuplicate={onDuplicateSession && (() => duplicateSession(session.id))}
+            onDropPaths={(paths) => {
+              sendInputWithBroadcast(session, paths.join(' ') + ' ');
+              terminalInstances.current.get(session.id)?.term.focus();
+            }}
+          />,
+          own.root,
+          session.id
+        );
+      })}
+
       {isCommandEditorOpen && activeSession && (
         <CommandEditorPanel
           targetLabel={displaySessions.find((session) => session.id === activeSession.id)?.title ?? activeSession.title}
           historyKey={historyKeyFor(activeSession)}
           broadcastCount={broadcastActive && broadcastIds.has(activeSession.id) ? broadcastIds.size : 1}
           isProduction={productionTargets(activeSession.id).length > 0}
-          onSend={sendFromCommandEditor}
+          onSend={(text) => sendCommand(activeSessionIdRef.current, text)}
           onClose={closeCommandEditor}
           focusRequest={commandEditorFocus}
         />
@@ -913,7 +1084,7 @@ export const TerminalView: React.FC<TerminalViewProps> = ({
           sessions={displaySessions}
           hostsBySession={hostsBySession}
           selectedIds={broadcastIds}
-          visibleIds={visibleIds}
+          visibleIds={[...visibleIds, ...windowIds]}
           onChange={setBroadcastIds}
           onClose={closePopovers}
         />
@@ -933,8 +1104,14 @@ export const TerminalView: React.FC<TerminalViewProps> = ({
         const inst = terminalInstances.current.get(contextMenu.sessionId);
         const targetSession = sessions.find((s) => s.id === contextMenu.sessionId);
         if (!inst || !targetSession) return null;
-        return (
+        const own = terminalWindows.get(targetSession.id);
+        const actions = keyActionsFor(targetSession.id);
+        return inWindowOf(
+          targetSession.id,
           <TerminalContextMenu
+            view={own?.view ?? window}
+            isDetached={own !== undefined}
+            onToggleWindow={() => toggleWindow(targetSession.id)}
             x={contextMenu.x}
             y={contextMenu.y}
             hasSelection={inst.term.hasSelection()}
@@ -943,7 +1120,7 @@ export const TerminalView: React.FC<TerminalViewProps> = ({
             canSendPassword={targetSession.type === 'ssh' && Boolean(targetSession.host?.password)}
             onCopyLastOutput={() => copyLastOutput(targetSession.id)}
             onSendPassword={() => sendPassword(targetSession.id)}
-            onOpenCommandEditor={openCommandEditor}
+            onOpenCommandEditor={actions.openCommandEditor}
             onCopy={() => {
               if (inst.term.hasSelection()) {
                 void copyTextToClipboard(inst.term.getSelection(), true);
@@ -955,7 +1132,7 @@ export const TerminalView: React.FC<TerminalViewProps> = ({
               });
             }}
             onSelectAll={() => inst.term.selectAll()}
-            onSearch={openSearchOverlay}
+            onSearch={actions.openSearchOverlay}
             onClear={() => inst.term.clear()}
             onSaveLog={() => void exportSessionLog(targetSession.id)}
             onReconnect={() => onReconnectSession?.(targetSession.id)}
@@ -965,14 +1142,15 @@ export const TerminalView: React.FC<TerminalViewProps> = ({
             onSplitGrid={() => changeLayout('grid')}
             onClose={() => {
               // A click has moved the focus to the entry, which disappears now.
-              if (document.activeElement?.closest('[role="menu"]')) inst.term.focus();
+              if (inst.host.ownerDocument.activeElement?.closest('[role="menu"]')) inst.term.focus();
               setContextMenu(null);
             }}
           />
         );
       })()}
 
-      {pendingPaste && (
+      {pendingPaste && inWindowOf(
+        pendingPaste.sessionId,
         <MultilinePasteModal
           text={pendingPaste.text}
           productionServers={productionTargets(pendingPaste.sessionId)}

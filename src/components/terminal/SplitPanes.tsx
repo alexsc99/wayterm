@@ -1,7 +1,8 @@
 import React, { useRef, useState } from 'react';
-import { Terminal as TermIcon, Plus, ArrowLeftRight, ArrowUpDown, Maximize2 } from 'lucide-react';
+import { Terminal as TermIcon, Plus, ArrowLeftRight, ArrowUpDown, Maximize2, SquareArrowOutUpRight } from 'lucide-react';
 import type { SSHSession } from '../../types';
 import { ProductionBadge } from '../hosts/ProductionBadge';
+import { dragOutProps } from './dragOut';
 import { keepTerminalFocus } from './keepFocus';
 import { paneCount } from './model';
 import type { DividerHandle, Pane, SplitDividerModel, SplitLayout } from './model';
@@ -22,6 +23,8 @@ interface PaneHeaderProps {
   onOpenSessionMenu: (anchor: HTMLElement, pane: Pane) => void;
   onSwapPanes: () => void;
   onMaximize: (pane: Pane) => void;
+  /** `place`: where the header was dragged to on the screen. */
+  onDetachSession: (sessionId: string, place?: { x: number; y: number }) => void;
 }
 
 /** Compact per-pane bar of a split: focus cue, session selector and pane actions. */
@@ -37,6 +40,7 @@ export const PaneHeader: React.FC<PaneHeaderProps> = ({
   onOpenSessionMenu,
   onSwapPanes,
   onMaximize,
+  onDetachSession,
 }) => {
   const SwapIcon = layout === 'rows' ? ArrowUpDown : ArrowLeftRight;
   return (
@@ -45,6 +49,7 @@ export const PaneHeader: React.FC<PaneHeaderProps> = ({
       className={`h-8 shrink-0 min-w-0 [container-type:inline-size] flex items-center gap-1 px-2 border-b ${isFocused ? 'border-blue-500 bg-blue-950/30' : 'border-zinc-800 bg-zinc-900'}`}
       onPointerDown={() => onFocusPane(pane)}
       onMouseDown={keepTerminalFocus}
+      {...(sessionId ? dragOutProps(sessionId, onDetachSession) : {})}
     >
       <span
         aria-hidden="true"
@@ -79,6 +84,15 @@ export const PaneHeader: React.FC<PaneHeaderProps> = ({
         onClick={() => onMaximize(pane)}
         className={`${HEADER_BUTTON} ${HIDDEN_IF_NARROW}`}
       ><Maximize2 className="w-3.5 h-3.5" /></button>
+      {sessionId && (
+        <button
+          type="button"
+          aria-label={`Bereich ${pane + 1} in eigenes Fenster`}
+          title="In eigenes Fenster. Geht auch, indem du diese Leiste aus dem Fenster ziehst."
+          onClick={() => onDetachSession(sessionId)}
+          className={`${HEADER_BUTTON} ${HIDDEN_IF_NARROW}`}
+        ><SquareArrowOutUpRight className="w-3.5 h-3.5" /></button>
+      )}
       <button
         type="button"
         aria-label={`Neue Sitzung in Bereich ${pane + 1}`}

@@ -20,6 +20,7 @@ const WITH_SHIFT: Readonly<Record<string, Command>> = {
   KeyG: { code: 'KeyG', altKey: true },
   KeyK: { code: 'KeyK' },
   KeyL: { code: 'KeyP', altKey: true },
+  KeyN: { code: 'KeyN', shiftKey: true },
   KeyP: { code: 'KeyP', shiftKey: true },
   KeyS: { code: 'KeyD', shiftKey: true },
   KeyT: { code: 'KeyT' },

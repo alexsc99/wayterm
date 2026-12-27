@@ -5,6 +5,9 @@ const platform = typeof window === 'undefined' ? process.platform : window.elect
 
 export const IS_WINDOWS = platform === 'win32';
 
+/** Room for the window buttons of macOS, which begin at `trafficLightPosition` (main.ts). */
+export const WINDOW_BUTTONS_WIDTH = 84;
+
 const windowsBuild = (): number => Number(window.electronAPI?.systemVersion.split('.')[2]) || 0;
 
 /** Windows has the blur (acrylic) since Windows 11 22H2, and can only make the whole window transparent without it. */

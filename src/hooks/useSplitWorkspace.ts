@@ -3,10 +3,13 @@ import type { CSSProperties, MutableRefObject, RefObject } from 'react';
 import type { SSHSession } from '../types';
 import { LAYOUT_GRID } from '../components/terminal/model';
 import type { DividerAxis, DividerHandle, Pane, SplitDividerModel, SplitLayout, TerminalInstance, Workspace } from '../components/terminal/model';
+import { moveTerminal } from '../components/terminal/moveTerminal';
 import * as transitions from '../components/terminal/workspace';
 
 interface SplitWorkspaceOptions {
   sessions: SSHSession[];
+  /** Sessions with a window of their own, which are in no pane. */
+  detached: ReadonlyMap<string, unknown>;
   activeSessionId: string | null;
   isVisible: boolean;
   activeSessionIdRef: MutableRefObject<string | null>;
@@ -59,6 +62,7 @@ function track(boundaries: readonly number[], index: number, count: number) {
 /** Split-pane workspace: pane assignment, divider positions and fitting of visible terminals. */
 export function useSplitWorkspace({
   sessions,
+  detached,
   activeSessionId,
   isVisible,
   activeSessionIdRef,
@@ -69,11 +73,19 @@ export function useSplitWorkspace({
   containerRefs,
   rootContainerRef,
 }: SplitWorkspaceOptions) {
+  const attachedIds = useMemo(
+    () => sessions.flatMap(({ id }) => (detached.has(id) ? [] : [id])),
+    [sessions, detached],
+  );
+  const attachedIdsRef = useRef(attachedIds);
+  attachedIdsRef.current = attachedIds;
+  const detachedRef = useRef(detached);
+  detachedRef.current = detached;
   const [workspace, setWorkspace] = useState<Workspace>(() =>
     transitions.reconcileWorkspace(
       transitions.INITIAL_WORKSPACE,
       { ids: new Set<string>(), active: null },
-      sessions.map((session) => session.id),
+      attachedIds,
       activeSessionId,
     ),
   );
@@ -82,10 +94,11 @@ export function useSplitWorkspace({
   const [sizes, setSizes] = useState<SplitSizes>(() => evenSizes(workspace.layout));
   const sizesRef = useRef(sizes);
   const viewportRef = useRef<HTMLDivElement>(null);
-  const previousIdsRef = useRef<ReadonlySet<string>>(new Set(sessions.map((session) => session.id)));
+  const previousIdsRef = useRef<ReadonlySet<string>>(new Set(attachedIds));
   const previousActiveRef = useRef(activeSessionId);
   const previousConnectedRef = useRef<Map<string, boolean>>(new Map());
   const rafRef = useRef<number | null>(null);
+  const windowFitTimerRef = useRef<number | null>(null);
   const surfaceObserverRef = useRef<ResizeObserver | null>(null);
   const surfaceCallbacksRef = useRef<Map<string, (element: HTMLDivElement | null) => void>>(new Map());
   /** Last size reported to each session's backend, as `"cols x rows"`. */
@@ -117,16 +130,15 @@ export function useSplitWorkspace({
 
   // Layout effect: a closed or added session is re-assigned before the stale panes are painted.
   useLayoutEffect(() => {
-    const ids = sessions.map((session) => session.id);
     const previous = { ids: previousIdsRef.current, active: previousActiveRef.current };
-    previousIdsRef.current = new Set(ids);
+    previousIdsRef.current = new Set(attachedIds);
     previousActiveRef.current = activeSessionId;
-    commit(transitions.reconcileWorkspace(workspaceRef.current, previous, ids, activeSessionId));
-  }, [sessions, activeSessionId, commit]);
+    commit(transitions.reconcileWorkspace(workspaceRef.current, previous, attachedIds, activeSessionId));
+  }, [attachedIds, activeSessionId, commit]);
 
   const changeLayout = useCallback((layout: SplitLayout) => {
-    commit(transitions.changeLayout(workspaceRef.current, layout, sessionsRef.current.map((session) => session.id)));
-  }, [commit, sessionsRef]);
+    commit(transitions.changeLayout(workspaceRef.current, layout, attachedIdsRef.current));
+  }, [commit]);
   const selectSession = useCallback((id: string) => commit(transitions.selectSession(workspaceRef.current, id)), [commit]);
   const assignSessionToPane = useCallback((pane: Pane, id: string) => commit(transitions.assignSessionToPane(workspaceRef.current, pane, id)), [commit]);
   const focusPane = useCallback((pane: Pane) => commit(transitions.focusPane(workspaceRef.current, pane)), [commit]);
@@ -159,9 +171,8 @@ export function useSplitWorkspace({
     pendingResizesRef.current.set(id, { timer, size });
   }, [sessionsRef, terminalInstances]);
 
-  const fitVisibleTerminals = useCallback(() => {
-    if (!isVisibleRef.current) return;
-    for (const id of transitions.visibleSessionIds(workspaceRef.current)) {
+  const fitTerminals = useCallback((ids: Iterable<string>) => {
+    for (const id of ids) {
       const instance = terminalInstances.current.get(id);
       const element = containerRefs.current.get(id);
       if (!instance || !element || element.clientWidth <= 0 || element.clientHeight <= 0) continue;
@@ -176,16 +187,23 @@ export function useSplitWorkspace({
       }
       queueBackendResize(id);
     }
-  }, [containerRefs, isVisibleRef, queueBackendResize, terminalInstances]);
+  }, [containerRefs, queueBackendResize, terminalInstances]);
 
-  /** Fits the visible terminals once in the next animation frame. */
+  /** Fits the visible terminals once in the next animation frame, and those with a window of their own. */
   const scheduleFit = useCallback(() => {
+    // Not with a frame, which may not come while the main window is minimized.
+    if (detachedRef.current.size > 0 && windowFitTimerRef.current === null) {
+      windowFitTimerRef.current = window.setTimeout(() => {
+        windowFitTimerRef.current = null;
+        fitTerminals(detachedRef.current.keys());
+      });
+    }
     if (rafRef.current !== null) return;
     rafRef.current = requestAnimationFrame(() => {
       rafRef.current = null;
-      fitVisibleTerminals();
+      if (isVisibleRef.current) fitTerminals(transitions.visibleSessionIds(workspaceRef.current));
     });
-  }, [fitVisibleTerminals]);
+  }, [fitTerminals, isVisibleRef]);
 
   const surfaceRef = useCallback((sessionId: string) => {
     const cached = surfaceCallbacksRef.current.get(sessionId);
@@ -197,13 +215,15 @@ export function useSplitWorkspace({
       if (element) {
         containerRefs.current.set(sessionId, element);
         surfaceObserverRef.current?.observe(element);
+        const instance = terminalInstances.current.get(sessionId);
+        if (instance) moveTerminal(instance, element);
       } else {
         containerRefs.current.delete(sessionId);
       }
     };
     surfaceCallbacksRef.current.set(sessionId, callback);
     return callback;
-  }, [containerRefs]);
+  }, [containerRefs, terminalInstances]);
 
   // Per-session bookkeeping: forget closed sessions, re-announce the size to (re)connected backends.
   useEffect(() => {
@@ -349,6 +369,10 @@ export function useSplitWorkspace({
       if (rafRef.current !== null) {
         cancelAnimationFrame(rafRef.current);
         rafRef.current = null;
+      }
+      if (windowFitTimerRef.current !== null) {
+        window.clearTimeout(windowFitTimerRef.current);
+        windowFitTimerRef.current = null;
       }
       pendingResizes.forEach((pending) => window.clearTimeout(pending.timer));
       pendingResizes.clear();

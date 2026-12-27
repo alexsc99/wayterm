@@ -179,6 +179,12 @@ declare global {
       setWindowAppearance: (appearance: WindowAppearance) => void;
       /** Shows, restores and focuses the window (e.g. after a notification click). */
       focusWindow: () => void;
+      /** Brings a window with a single terminal to the front (`useTerminalWindows`). */
+      focusTerminalWindow: (id: string) => void;
+      /** Closes such a window at once. `close()` of the window itself would only ask for it. */
+      closeTerminalWindow: (id: string) => void;
+      /** The user closes such a window. The terminal has to leave it before `closeTerminalWindow`. */
+      onTerminalWindowClosing: (callback: (id: string) => void) => () => void;
       /** Replaces all stored scrollback snapshots (sync, for beforeunload); false on write errors. */
       replaceScrollbackSnapshots: (snapshots: Record<string, string>) => boolean;
       /** Returns a stored scrollback snapshot once and deletes it. */
