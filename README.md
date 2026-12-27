@@ -79,7 +79,7 @@ Die App ist nicht notarisiert; auf anderen Macs warnt Gatekeeper beim ersten Sta
 Version in `package.json` und `package-lock.json` erhöhen, den Text des Releases nach `.github/releases/v<Version>.md` schreiben, committen und einen Tag pushen:
 
 ```sh
-git tag v1.14.0 && git push origin v1.14.0
+git tag v1.14.1 && git push origin v1.14.1
 ```
 
 GitHub baut dann beide Versionen auf eigenen Rechnern und prüft sie (`.github/workflows/release.yml`). Das Release erscheint, sobald die Windows-Version fertig ist. Die Mac-Version kommt automatisch dazu, bis dahin steht ein Hinweis im Text des Releases.

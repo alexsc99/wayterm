@@ -187,6 +187,8 @@ declare global {
       onTerminalWindowClosing: (callback: (id: string) => void) => () => void;
       /** Replaces all stored scrollback snapshots (sync, for beforeunload); false on write errors. */
       replaceScrollbackSnapshots: (snapshots: Record<string, string>) => boolean;
+      /** The app may end without `beforeunload`, so the open tabs have to be stored now. */
+      onSaveSessions: (callback: () => void) => () => void;
       /** Returns a stored scrollback snapshot once and deletes it. */
       takeScrollbackSnapshot: (id: string) => Promise<string | null>;
 

@@ -55,6 +55,13 @@ describe('TerminalWindows', () => {
     getBounds = () => ({ x: 100, y: 100, width: 1200, height: 800 });
     show = vi.fn();
     focus = vi.fn();
+    close = vi.fn(() => {
+      let isPrevented = false;
+      this.emit('close', { preventDefault: () => { isPrevented = true; } });
+      if (isPrevented) return;
+      this.isGone = true;
+      this.emit('closed');
+    });
     destroy = vi.fn(() => {
       this.isGone = true;
       this.emit('closed');
@@ -67,7 +74,8 @@ describe('TerminalWindows', () => {
     const applyAppearance = vi.fn();
     const windows = new TerminalWindows({
       frame: { backgroundColor: '#000000' },
-      workAreaAt: () => ({ x: 0, y: 0, width: 1440, height: 900 }),
+      // Two screens side by side.
+      workAreaAt: ({ x }) => ({ x: x < 0 ? -1920 : 0, y: 0, width: x < 0 ? 1920 : 1440, height: 900 }),
       applyAppearance,
       onOpened: vi.fn(),
       onClosing,
@@ -107,12 +115,22 @@ describe('TerminalWindows', () => {
     expect(onClosing).toHaveBeenCalledWith('a');
     expect(windows.size).toBe(1);
 
+    // Not with `destroy`, after which an open question in the window would never be answered.
     windows.close('a');
-    expect(window.destroy).toHaveBeenCalledOnce();
+    expect(window.isGone).toBe(true);
+    expect(window.destroy).not.toHaveBeenCalled();
     expect(windows.size).toBe(0);
     windows.close('a');
     windows.close(undefined);
-    expect(window.destroy).toHaveBeenCalledOnce();
+    expect(window.close).toHaveBeenCalledOnce();
+  });
+
+  it('nimmt den Bildschirm, auf dem der Tab losgelassen wurde', () => {
+    const { handler } = setUp();
+    const optionsFor = (features: string) => handler({ url: 'about:blank', frameName: terminalWindowName('a'), features }).overrideBrowserWindowOptions;
+    // The pointer is at -100, most of the window would be on the right screen.
+    expect(optionsFor('width=1000,height=600,left=-260,top=100')).toMatchObject({ x: -1000, y: 100 });
+    expect(optionsFor('width=1000,height=600,left=-100,top=100')).toMatchObject({ x: 0, y: 100 });
   });
 
   it('schließt mit dem Hauptfenster alle, ohne zu fragen', () => {

@@ -196,6 +196,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
   // Synchronous: called from beforeunload, which cannot wait for a promise.
   replaceScrollbackSnapshots: (snapshots: Record<string, string>): boolean =>
     ipcRenderer.sendSync('scrollback:replaceAll', snapshots) === true,
+  onSaveSessions: (callback: () => void) => subscribe('window:saveSessions', callback),
   takeScrollbackSnapshot: (id: string) => invoke('scrollback:take', id),
 
   // Dialogs

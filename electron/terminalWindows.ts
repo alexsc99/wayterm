@@ -1,6 +1,6 @@
-import type { BrowserWindow, BrowserWindowConstructorOptions, Rectangle, WebContents } from 'electron';
+import type { BrowserWindow, BrowserWindowConstructorOptions, Point, Rectangle, WebContents } from 'electron';
 import type { WindowAppearance } from '../src/types';
-import { fitOnScreen, MIN_TERMINAL_WINDOW, parseWindowFeatures, terminalWindowId } from '../src/utils/terminalWindow';
+import { fitOnScreen, GRAB_POINT, MIN_TERMINAL_WINDOW, parseWindowFeatures, terminalWindowId } from '../src/utils/terminalWindow';
 
 /** Distance to the main window of a terminal window that was not dragged anywhere. */
 const OFFSET = 48;
@@ -8,8 +8,8 @@ const OFFSET = 48;
 interface TerminalWindowsOptions {
   /** Title bar and transparency, as of the main window. */
   frame: BrowserWindowConstructorOptions;
-  /** Usable part of the screen that has most of the rectangle. */
-  workAreaAt: (bounds: Rectangle) => Rectangle;
+  /** Usable part of the screen that the point is on. */
+  workAreaAt: (point: Point) => Rectangle;
   applyAppearance: (window: BrowserWindow, appearance: WindowAppearance) => void;
   onOpened: (window: BrowserWindow) => void;
   /** The user closes the window. The terminal has to leave it first, then comes `close`. */
@@ -51,9 +51,13 @@ export class TerminalWindows {
   }
 
   private place(features: string, main: Rectangle): Rectangle {
-    const { width, height, x = main.x + OFFSET, y = main.y + OFFSET } = parseWindowFeatures(features);
-    const bounds = { x, y, width, height };
-    return fitOnScreen(bounds, this.options.workAreaAt(bounds));
+    const { width, height, x, y } = parseWindowFeatures(features);
+    if (x === undefined || y === undefined) {
+      const centre = { x: Math.round(main.x + main.width / 2), y: Math.round(main.y + main.height / 2) };
+      return fitOnScreen({ x: main.x + OFFSET, y: main.y + OFFSET, width, height }, this.options.workAreaAt(centre));
+    }
+    // The screen with the pointer. Most of the window may be on another one.
+    return fitOnScreen({ x, y, width, height }, this.options.workAreaAt({ x: x + GRAB_POINT.x, y: y + GRAB_POINT.y }));
   }
 
   private add(id: string, window: BrowserWindow): void {
@@ -95,6 +99,8 @@ export class TerminalWindows {
     if (!window) return;
     // First, so that the window is not asked again.
     this.windows.delete(id as string);
+    // Unlike `destroy` this also answers a message box of the window, on which somebody may be waiting.
+    if (!window.isDestroyed()) window.close();
     if (!window.isDestroyed()) window.destroy();
   }
 

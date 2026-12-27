@@ -122,10 +122,13 @@ export const DetachedTerminal: React.FC<DetachedTerminalProps> = ({
       if (view.document.activeElement === view.document.body) focusTerminal();
     };
     view.addEventListener('focus', takeFocus);
+    // On a monitor with another scale the size stays the same for the observer, but not for the rows and columns.
+    view.addEventListener('resize', scheduleFit);
     focusTerminal();
     return () => {
       observer.disconnect();
       view.removeEventListener('focus', takeFocus);
+      view.removeEventListener('resize', scheduleFit);
     };
   }, [view, id]);
 

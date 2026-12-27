@@ -40,7 +40,7 @@ import { useTerminalShortcuts, type TerminalKeyActions } from '../hooks/useTermi
 import { useTerminalWindows } from '../hooks/useTerminalWindows';
 import type { WithCredentials } from '../hooks/useLoginDialogs';
 import { SETTINGS_IMPORTED_EVENT } from '../utils/settingsImport';
-import type { WindowPlacement } from '../utils/terminalWindow';
+import { GRAB_POINT, type WindowPlacement } from '../utils/terminalWindow';
 import { ServerMonitorPanel } from './monitor/ServerMonitorPanel';
 
 /** Minimum gap between two notifications of the same highlight trigger in one session. */
@@ -48,8 +48,6 @@ const TRIGGER_COOLDOWN_MS = 10_000;
 
 /** Height of the header of a window with a single terminal (DetachedTerminal.tsx). */
 const WINDOW_HEADER_HEIGHT = 40;
-/** From the corner of such a window to the pointer that has dragged a tab there: in the middle of the header. */
-const GRAB_POINT = { x: 160, y: 20 };
 /** There are no panes in such a window. */
 const NO_PANES: { current: Workspace } = { current: INITIAL_WORKSPACE };
 

@@ -205,6 +205,8 @@ export function recordingWindow(): { window: BrowserWindow; events: { channel: s
   const events: { channel: string; data: unknown }[] = [];
   const window = {
     isDestroyed: () => false,
+    once: () => {},
+    removeListener: () => {},
     webContents: {
       isDestroyed: () => false,
       send: (channel: string, data: unknown) => events.push({ channel, data }),

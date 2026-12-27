@@ -7,6 +7,8 @@ const NAME_PREFIX = 'wayterm-terminal-';
 export const MIN_TERMINAL_WINDOW = { width: 420, height: 240 } as const;
 const DEFAULT_SIZE = { width: 900, height: 560 } as const;
 const MAX_SIZE = 10_000;
+/** From the corner of such a window to the pointer that has dragged a tab there: in the middle of the header. */
+export const GRAB_POINT = { x: 160, y: 20 } as const;
 
 /** Name for `window.open`. `id` is of the window and not of the session, whose former window may still be closing. */
 export const terminalWindowName = (id: string): string => `${NAME_PREFIX}${id}`;

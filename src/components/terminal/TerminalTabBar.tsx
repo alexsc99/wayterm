@@ -101,10 +101,12 @@ export const TerminalTabBar: React.FC<TerminalTabBarProps> = ({
               ref={isActive ? activeTabRef : undefined}
               className={`group shrink-0 flex items-center gap-1 px-2 py-1 rounded-lg border transition-colors ${tabTone}`}
               // While it is renamed the mouse selects text.
-              {...(isDetached || renamingId === session.id ? {} : dragOutProps(session.id, onDetachSession))}
+              {...(isDetached || renamingId === session.id ? {} : dragOutProps(session.id, onDetachSession, () => onSelectSession(session.id)))}
               onMouseDown={(event) => {
                 // Suppress the middle-button autoscroll so the click can close the tab.
                 if (event.button === 1) event.preventDefault();
+                // No drag begins on the small buttons, which would take their click away.
+                if ((event.target as HTMLElement).closest('button:not([role="tab"])')) event.preventDefault();
               }}
               onAuxClick={(event) => {
                 if (event.button !== 1) return;

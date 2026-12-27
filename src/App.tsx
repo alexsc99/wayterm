@@ -962,7 +962,7 @@ export const App: React.FC = () => {
 
   // Also on quit, so toggling the setting with tabs open takes effect.
   useEffect(() => {
-    const handleBeforeUnload = () => {
+    const saveSessions = () => {
       if (restoreStateRef.current !== 'done') return;
       persistOpenSessions(sessionsRef.current, activeSessionIdRef.current);
       const settings = loadTerminalSettings();
@@ -975,8 +975,12 @@ export const App: React.FC = () => {
       }
       window.electronAPI?.replaceScrollbackSnapshots(snapshots);
     };
-    window.addEventListener('beforeunload', handleBeforeUnload);
-    return () => window.removeEventListener('beforeunload', handleBeforeUnload);
+    window.addEventListener('beforeunload', saveSessions);
+    const unsubscribe = window.electronAPI?.onSaveSessions(saveSessions);
+    return () => {
+      window.removeEventListener('beforeunload', saveSessions);
+      unsubscribe?.();
+    };
   }, []);
 
   // Tunnels belong to the main process; the user hears about their failures.

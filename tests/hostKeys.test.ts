@@ -3,7 +3,8 @@ import os from 'os';
 import path from 'path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { utils } from 'ssh2';
-import type { MessageBoxOptions } from 'electron';
+import { EventEmitter } from 'events';
+import type { BrowserWindow, MessageBoxOptions } from 'electron';
 import type { Connection } from 'ssh2';
 import { HostKeyVerifier } from '../electron/services/HostKeyVerifier';
 import type { ConnectOptions, SshLinks } from '../electron/services/SshLinks';
@@ -94,6 +95,22 @@ it.each([
   await connectTo([ed25519Key, key, rsaKey]);
   expect(dialogs()).toEqual(['Unbekannter Host-Schlüssel']);
   expect(storedKeys()).toHaveLength(1);
+});
+
+it('takes a window that goes away for a no and asks the next question', async () => {
+  const window = Object.assign(new EventEmitter(), { isDestroyed: () => false });
+  const closable = new HostKeyVerifier(() => window as unknown as BrowserWindow);
+  const verify = (hostname: string) => closable.verify(hostname, 22, Buffer.from(hostname), () => true);
+  // Never answered, as on macOS after `destroy()`.
+  holdNextDialog();
+  const first = verify('erster');
+  const second = verify('zweiter');
+  await vi.waitFor(() => expect(window.listenerCount('closed')).toBe(1));
+  window.emit('closed');
+  expect(await first).toBe('Host-Schlüssel wurde nicht bestätigt.');
+  expect(await second).toBeNull();
+  expect(dialogs()).toHaveLength(2);
+  expect(window.listenerCount('closed')).toBe(0);
 });
 
 it('still refuses a server whose key was replaced', async () => {

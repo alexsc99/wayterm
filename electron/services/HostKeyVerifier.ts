@@ -158,9 +158,19 @@ export class HostKeyVerifier {
     });
   }
 
-  /** Asks a question that Return and Esc never accept. */
+  /** Asks a question that Return and Esc never accept. If its window goes away, the answer is no: all later questions wait for it. */
   private async confirm(window: BrowserWindow, accept: string, options: Pick<MessageBoxOptions, 'type' | 'title' | 'message' | 'detail'>): Promise<boolean> {
-    const { response } = await dialog.showMessageBox(window, { ...options, buttons: ['Ablehnen', accept], defaultId: 0, cancelId: 0, noLink: true });
-    return response === 1 && !window.isDestroyed();
+    let onClosed = (): void => {};
+    const closed = new Promise<false>((resolve) => {
+      onClosed = () => resolve(false);
+      window.once('closed', onClosed);
+    });
+    const answered = dialog.showMessageBox(window, { ...options, buttons: ['Ablehnen', accept], defaultId: 0, cancelId: 0, noLink: true })
+      .then(({ response }) => response === 1);
+    try {
+      return await Promise.race([answered, closed]) && !window.isDestroyed();
+    } finally {
+      window.removeListener('closed', onClosed);
+    }
   }
 }

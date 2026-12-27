@@ -76,7 +76,7 @@ let backupService: BackupService;
 let dragOutService: DragOutService;
 const terminalWindows = new TerminalWindows({
   frame: WINDOW_FRAME,
-  workAreaAt: (bounds) => screen.getDisplayMatching(bounds).workArea,
+  workAreaAt: (point) => screen.getDisplayNearestPoint(point).workArea,
   applyAppearance: (window, appearance) => applyWindowAppearance(window, appearance, IS_WINDOWS, HEADER_HEIGHT),
   onOpened: (window) => {
     if (IS_WINDOWS) handleWindowsKeys(window);
@@ -164,7 +164,14 @@ async function confirmClose(target: BrowserWindow): Promise<boolean> {
 /** Windows needs no menu bar to copy and paste in text fields, and its shortcuts would get in the way of the shell. */
 function handleWindowsKeys(target: BrowserWindow): void {
   target.webContents.on('before-input-event', (event, { type, key, control, shift, alt }) => {
-    if (type !== 'keyDown' || alt) return;
+    if (type !== 'keyDown') return;
+    // The terminal would send it to the shell.
+    if (alt && key === 'F4' && !control && !shift) {
+      event.preventDefault();
+      target.close();
+      return;
+    }
+    if (alt) return;
     const withShift = control && shift ? key.toUpperCase() : '';
     if (key === 'F11' && !control && !shift) target.setFullScreen(!target.isFullScreen());
     else if (withShift === 'R') void reloadWindow(false);
@@ -435,6 +442,8 @@ function createWindow() {
     event.preventDefault();
     const target = win;
     if (!target) return;
+    // An installer that updates the app does not wait for the answer but ends it.
+    sendToWindow('window:saveSessions');
     void confirmClose(target).then((isConfirmed) => {
       if (!isConfirmed || target.isDestroyed()) return;
       isCloseConfirmed = true;
