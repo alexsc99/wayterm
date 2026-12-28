@@ -86,10 +86,10 @@ const HostChoice: React.FC<{
           </p>
         )}
         {groups.map(({ name, hosts: members }) => (
-          <div key={name} role="group" aria-label={name || 'Ohne Gruppe'} className="pt-1">
+          <div key={name} role="group" aria-label={name || 'Ohne Ordner'} className="pt-1">
             {hasGroups && (
               <p className="sticky top-0 z-10 px-2 py-1 bg-zinc-950 text-[11px] font-semibold text-zinc-400 truncate" title={name || undefined}>
-                {name || 'Ohne Gruppe'}
+                {name || 'Ohne Ordner'}
               </p>
             )}
             {members.map((host) => (

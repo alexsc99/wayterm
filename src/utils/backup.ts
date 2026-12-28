@@ -2,7 +2,8 @@ import type { SSHHost } from '../types';
 import type { BackupResult, BackupSettings } from '../types/backup';
 import { serverAddress } from './credentials';
 import { findGroup } from './hostEdit';
-import { groupNames } from './hostGroups';
+import { folderNames, groupNames } from './hostGroups';
+import { HOST_FOLDERS_STORAGE_KEY, readFolders } from './hostFolders';
 import { DEFAULT_SNIPPETS } from './snippets';
 import { DEFAULT_TERMINAL_SETTINGS } from './terminalSettings';
 import { describeForward } from './tunnels';
@@ -43,12 +44,13 @@ export const isRecord = (value: unknown): value is Record<string, unknown> =>
 interface Setting {
   key: string;
   name: string;
-  /** `items`: a list whose entries have an id, by which it is merged. All others are replaced. */
-  type: 'items' | 'list' | 'object' | 'flag';
+  /** `items`: a list whose entries have an id, by which it is merged. `folders`: names that are added. All others are replaced. */
+  type: 'items' | 'folders' | 'list' | 'object' | 'flag';
 }
 
 /** All that a backup may hold of localStorage. No other key is read or written. */
 const SETTINGS: readonly Setting[] = [
+  { key: HOST_FOLDERS_STORAGE_KEY, name: 'Ordner der Hosts', type: 'folders' },
   { key: 'putty_plus_snippets', name: 'Snippets', type: 'items' },
   { key: 'putty_plus_workspaces', name: 'Tab-Gruppen', type: 'items' },
   { key: 'putty_plus_highlight_rules', name: 'Hervorhebungsregeln', type: 'list' },
@@ -147,6 +149,9 @@ function mergeItems(mine: string | null, theirs: string): string {
   return JSON.stringify([...merged, ...incoming.values()]);
 }
 
+const mergeFolders = (mine: string | null, theirs: string): string =>
+  JSON.stringify(folderNames([], [...readFolders(mine), ...readFolders(theirs)]));
+
 /** Writes the settings of a backup, all of them or, if the storage is full, none. */
 export function importSettings(storage: Pick<Storage, 'getItem' | 'setItem' | 'removeItem'>, settings: BackupSettings): void {
   const picked = pickSettings(settings);
@@ -154,7 +159,8 @@ export function importSettings(storage: Pick<Storage, 'getItem' | 'setItem' | 'r
   const former = chosen.map(({ key }) => ({ key, value: storage.getItem(key) }));
   try {
     chosen.forEach(({ key, type }, index) => {
-      storage.setItem(key, type === 'items' ? mergeItems(former[index].value, picked[key]) : picked[key]);
+      const merge = type === 'items' ? mergeItems : type === 'folders' ? mergeFolders : undefined;
+      storage.setItem(key, merge ? merge(former[index].value, picked[key]) : picked[key]);
     });
   } catch (error) {
     // First make room, or the old values might not fit either.
@@ -181,7 +187,7 @@ const FIELD_NAMES: Readonly<Record<Exclude<keyof SSHHost, IgnoredField>, string>
   portForwards: 'Port-Weiterleitungen',
   shellIntegration: 'Shell-Integration',
   startupCommand: 'Startbefehl',
-  group: 'Gruppe',
+  group: 'Ordner',
   color: 'Farbe',
   favorite: 'Favorit',
   isProduction: 'Produktivserver',

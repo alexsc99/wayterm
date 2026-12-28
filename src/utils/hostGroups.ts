@@ -1,4 +1,5 @@
 import type { HostColor, SSHHost } from '../types';
+import { findGroup } from './hostEdit';
 
 export const HOST_COLORS: readonly HostColor[] = ['blue', 'cyan', 'emerald', 'lime', 'amber', 'orange', 'rose', 'violet'];
 
@@ -59,3 +60,31 @@ export function forgetMissingGroups(names: Set<string>, hosts: readonly SSHHost[
 /** Names of all groups, sorted. */
 export const groupNames = (hosts: readonly SSHHost[]): string[] =>
   groupHosts(hosts).map(({ name }) => name).filter((name) => name !== '');
+
+/**
+ * Names of all folders, sorted: those the hosts are in and the remembered ones, which may be empty. `web` and `Web` are
+ * one folder, and the hosts decide how it is written.
+ */
+export function folderNames(hosts: readonly SSHHost[], remembered: readonly string[]): string[] {
+  const names = groupNames(hosts);
+  for (const name of remembered) if (findGroup(name, names) === undefined) names.push(name);
+  return names.sort(collator.compare);
+}
+
+/** What the host page shows. The empty name stands for the hosts without a folder. */
+export type HostView = { kind: 'all' } | { kind: 'favorites' } | { kind: 'folder'; name: string };
+
+export const ALL_HOSTS: HostView = { kind: 'all' };
+
+export const isSameView = (a: HostView, b: HostView): boolean =>
+  a.kind === b.kind && (a.kind !== 'folder' || b.kind !== 'folder' || a.name === b.name);
+
+/** False for a folder that is gone. Hosts without a folder are only something of their own beside folders. */
+export const isExistingView = (view: HostView, folders: readonly string[]): boolean =>
+  view.kind !== 'folder' || (view.name === '' ? folders.length > 0 : folders.includes(view.name));
+
+export const hostsInView = (hosts: readonly SSHHost[], view: HostView): SSHHost[] =>
+  hosts.filter((host) => {
+    if (view.kind === 'folder') return (host.group ?? '') === view.name;
+    return view.kind === 'all' || host.favorite === true;
+  });

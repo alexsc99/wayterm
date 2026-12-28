@@ -1,12 +1,11 @@
 import type { SSHHost } from '../types';
 
-export type HostFilter = 'all' | 'favorite' | 'production' | 'key' | 'password' | 'port22' | 'customPort';
+export type HostFilter = 'all' | 'production' | 'key' | 'password' | 'port22' | 'customPort';
 
 const portOf = ({ port }: SSHHost): number => port || 22;
 
 const FILTERS: Readonly<Record<HostFilter, (host: SSHHost) => boolean>> = {
   all: () => true,
-  favorite: ({ favorite }) => favorite === true,
   production: ({ isProduction }) => isProduction === true,
   key: ({ authType }) => authType === 'key',
   password: ({ authType }) => authType === 'password',
@@ -16,7 +15,6 @@ const FILTERS: Readonly<Record<HostFilter, (host: SSHHost) => boolean>> = {
 
 const LABELS: readonly { id: HostFilter; label: string; isHiddenWhenEmpty?: boolean }[] = [
   { id: 'all', label: 'Alle' },
-  { id: 'favorite', label: 'Favoriten', isHiddenWhenEmpty: true },
   { id: 'production', label: 'Produktiv', isHiddenWhenEmpty: true },
   { id: 'key', label: 'Mit SSH-Key' },
   { id: 'password', label: 'Mit Passwort' },
@@ -30,7 +28,7 @@ export const filterChoices = (hosts: readonly SSHHost[]): { id: HostFilter; labe
     .filter(({ isHiddenWhenEmpty, count }) => count > 0 || !isHiddenWhenEmpty)
     .map(({ id, label, count }) => ({ id, label, count }));
 
-/** Hosts that match the filter and have the searched text in their name, address, user, port or group. */
+/** Hosts that match the filter and have the searched text in their name, address, user, port or folder. */
 export function filterHosts(hosts: readonly SSHHost[], filter: HostFilter, query: string): SSHHost[] {
   const text = query.toLowerCase().trim();
   return hosts.filter(

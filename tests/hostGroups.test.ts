@@ -1,9 +1,10 @@
 import { describe, expect, it } from 'vitest';
 import type { SSHHost } from '../src/types';
 import { HostChanges } from '../src/utils/hostChanges';
-import { applyHostEdit, cleanGroupName, findGroup, moveGroup, patchHost, suggestGroups } from '../src/utils/hostEdit';
+import { applyHostEdit, cleanGroupName, findGroup, MAX_GROUP_LENGTH, moveGroup, moveHosts, patchHost, suggestGroups } from '../src/utils/hostEdit';
 import { filterChoices, filterHosts } from '../src/utils/hostFilter';
-import { forgetMissingGroups, groupHosts, groupNames } from '../src/utils/hostGroups';
+import { readFolders } from '../src/utils/hostFolders';
+import { ALL_HOSTS, folderNames, forgetMissingGroups, groupHosts, groupNames, hostsInView, isExistingView } from '../src/utils/hostGroups';
 import { testHost } from './helpers/sshTestServer';
 
 const host = (label: string, overrides: Partial<SSHHost> = {}): SSHHost => testHost(22, { id: label, label, ...overrides });
@@ -45,6 +46,37 @@ describe('groups of the host list', () => {
   });
 });
 
+describe('folders', () => {
+  it('stay without a host, and the hosts decide how they are written', () => {
+    const hosts = [host('a', { group: 'Web' }), host('b')];
+    expect(folderNames(hosts, ['web', 'leer', 'Büro'])).toEqual(['Büro', 'leer', 'Web']);
+    expect(folderNames([], ['Web', 'web'])).toEqual(['Web']);
+    expect(folderNames([], [])).toEqual([]);
+  });
+
+  it('are read from a stored list, whatever is in it', () => {
+    expect(readFolders('["Web","  Büro   Süd ","",5,null]')).toEqual(['Web', 'Büro Süd']);
+    expect(readFolders(JSON.stringify(['x'.repeat(200)]))[0]).toHaveLength(MAX_GROUP_LENGTH);
+    for (const raw of [null, 'kaputt', '{}', '5']) expect(readFolders(raw)).toEqual([]);
+  });
+
+  it('can be looked at one by one', () => {
+    const hosts = [host('a', { group: 'Web', favorite: true }), host('b', { group: 'web' }), host('c')];
+    expect(labels(hostsInView(hosts, ALL_HOSTS))).toEqual(['a', 'b', 'c']);
+    expect(labels(hostsInView(hosts, { kind: 'favorites' }))).toEqual(['a']);
+    expect(labels(hostsInView(hosts, { kind: 'folder', name: 'Web' }))).toEqual(['a']);
+    expect(labels(hostsInView(hosts, { kind: 'folder', name: '' }))).toEqual(['c']);
+  });
+
+  it('are no view any more when they are gone', () => {
+    expect(isExistingView({ kind: 'folder', name: 'Web' }, ['Web'])).toBe(true);
+    expect(isExistingView({ kind: 'folder', name: 'Web' }, ['Büro'])).toBe(false);
+    expect(isExistingView({ kind: 'folder', name: '' }, ['Büro'])).toBe(true);
+    expect(isExistingView({ kind: 'folder', name: '' }, [])).toBe(false);
+    expect(isExistingView({ kind: 'favorites' }, [])).toBe(true);
+  });
+});
+
 describe('names of groups', () => {
   it('finds the group that is meant', () => {
     const groups = ['Web', 'web', 'Büro Süd'];
@@ -74,6 +106,12 @@ describe('changing hosts', () => {
     expect(moveGroup(hosts, 'Web', undefined)).toEqual([{ ...web, group: undefined }]);
     expect(moveGroup(hosts, 'Fehlt', 'Shop')).toEqual([]);
     expect(web.group).toBe('Web');
+  });
+
+  it('moves chosen hosts and leaves out those that are there already', () => {
+    const hosts = [host('a', { password: 'geheim' }), host('b', { group: 'Web' }), host('c', { group: 'Shop' })];
+    expect(moveHosts(hosts, ['a', 'b', 'gelöscht'], 'Web')).toEqual([{ ...hosts[0], group: 'Web' }]);
+    expect(moveHosts(hosts, ['a', 'c'], undefined)).toEqual([{ ...hosts[2], group: undefined }]);
   });
 
   it('patches one host or none', () => {
@@ -152,14 +190,13 @@ describe('search and filters', () => {
   });
 
   it('combines filter and search', () => {
-    expect(labels(filterHosts(hosts, 'favorite', ''))).toEqual(['Shop']);
     expect(labels(filterHosts(hosts, 'production', ''))).toEqual(['Datenbank']);
     expect(filterHosts(hosts, 'production', 'shop')).toEqual([]);
   });
 
-  it('offers favourites and production servers only if there are any', () => {
+  it('offers production servers only if there are any', () => {
     const counts = (list: SSHHost[]) => Object.fromEntries(filterChoices(list).map(({ id, count }) => [id, count]));
-    expect(counts(hosts)).toEqual({ all: 2, favorite: 1, production: 1, key: 1, password: 1, port22: 1, customPort: 1 });
+    expect(counts(hosts)).toEqual({ all: 2, production: 1, key: 1, password: 1, port22: 1, customPort: 1 });
     expect(counts([host('a')])).toEqual({ all: 1, key: 0, password: 1, port22: 1, customPort: 0 });
   });
 });

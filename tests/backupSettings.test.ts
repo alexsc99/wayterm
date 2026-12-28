@@ -15,6 +15,7 @@ import {
 } from '../src/utils/backup';
 import { unambiguousText } from '../src/utils/unambiguousText';
 
+const FOLDERS = 'putty_plus_host_folders';
 const SNIPPETS = 'putty_plus_snippets';
 const WORKSPACES = 'putty_plus_workspaces';
 const RULES = 'putty_plus_highlight_rules';
@@ -43,6 +44,7 @@ const host = (id: string, details: Partial<SSHHost> = {}): SSHHost => ({
 
 describe('settings of a backup', () => {
   const all = {
+    [FOLDERS]: '["Leer"]',
     [SNIPPETS]: '[{"id":"a"},{"id":"b"}]',
     [WORKSPACES]: '[]',
     [RULES]: '[{"id":"r"}]',
@@ -65,7 +67,7 @@ describe('settings of a backup', () => {
 
   it('names them for the user', () => {
     expect(describeSettings(all)).toEqual([
-      'Snippets (2)', 'Tab-Gruppen (0)', 'Hervorhebungsregeln (1)', 'Hervorhebung an oder aus', 'Terminal-Einstellungen', 'Erscheinungsbild',
+      'Ordner der Hosts (1)', 'Snippets (2)', 'Tab-Gruppen (0)', 'Hervorhebungsregeln (1)', 'Hervorhebung an oder aus', 'Terminal-Einstellungen', 'Erscheinungsbild',
     ]);
     expect(describeSettings({})).toEqual([]);
   });
@@ -92,6 +94,12 @@ describe('importSettings', () => {
       [APPEARANCE]: '{"appTheme":"mine"}',
       putty_plus_command_history: 'bleibt',
     });
+  });
+
+  it('adds folders to those that are here', () => {
+    const storage = fakeStorage({ [FOLDERS]: '["Web","Leer"]' });
+    importSettings(storage, { [FOLDERS]: '["web","Büro",7]' });
+    expect(storage.content()).toEqual({ [FOLDERS]: '["Büro","Leer","Web"]' });
   });
 
   it('leaves out entries without an id, and copes with a damaged list here', () => {

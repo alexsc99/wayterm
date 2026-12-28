@@ -7,7 +7,7 @@ const MAX_SUGGESTIONS = 8;
 
 interface HostOrderFieldsProps {
   value: Pick<SSHHost, 'group' | 'color' | 'favorite' | 'isProduction'>;
-  /** Names of the existing groups. */
+  /** Names of the existing folders. */
   groups: string[];
   onChange: (patch: Partial<SSHHost>) => void;
 }
@@ -24,7 +24,7 @@ export const HostOrderFields: React.FC<HostOrderFieldsProps> = ({ value, groups,
     <>
       <div>
         <label htmlFor={`${id}-group`} className="block text-xs font-medium text-zinc-400 mb-1">
-          Gruppe (optional)
+          Ordner (optional)
         </label>
         <input
           id={`${id}-group`}
@@ -38,7 +38,7 @@ export const HostOrderFields: React.FC<HostOrderFieldsProps> = ({ value, groups,
           className="w-full bg-zinc-950 border border-zinc-700 rounded-lg px-3 py-2 text-xs text-zinc-100 focus:outline-none focus:border-blue-500"
         />
         {suggestions.length > 0 && (
-          <div role="group" aria-label="Vorhandene Gruppen" className="mt-1.5 flex flex-wrap items-center gap-1.5">
+          <div role="group" aria-label="Vorhandene Ordner" className="mt-1.5 flex flex-wrap items-center gap-1.5">
             {suggestions.slice(0, MAX_SUGGESTIONS).map((name) => (
               <button
                 key={name}
@@ -104,7 +104,7 @@ export const HostOrderFields: React.FC<HostOrderFieldsProps> = ({ value, groups,
         />
         <span>
           <span className="block text-xs font-medium text-zinc-300">Favorit</span>
-          <span className="block text-[11px] text-zinc-500">Steht vor den anderen Hosts derselben Gruppe.</span>
+          <span className="block text-[11px] text-zinc-500">Steht vor den anderen Hosts desselben Ordners.</span>
         </span>
       </label>
 

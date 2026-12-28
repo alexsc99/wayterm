@@ -21,7 +21,7 @@ Ob eine Datei unverändert ist, zeigt der Vergleich mit `SHA256SUMS.txt` aus dem
 - **Terminals:** lokale Shell, SSH und serielle Verbindungen in Tabs, Split-Ansicht mit zwei, drei oder vier Bereichen (⌘D / ⌘⇧D / ⌘⌥G, Bereiche tauschen, Trenner per Doppelklick zurücksetzen), Suche, Befehlspalette (⌘⇧P)
 - **Eigene Fenster:** Einen Tab oder die Kopfzeile eines geteilten Bereichs aus dem Fenster ziehen, und das Terminal bekommt dort ein eigenes Fenster (auch ⌘⇧N oder der Knopf in der Werkzeugleiste). Die Sitzung läuft dabei ohne Unterbrechung weiter. Schließt du das eigene Fenster, kommt der Tab ins Hauptfenster zurück; ⌘W beendet die Sitzung wie sonst auch. Die eigenen Fenster gehören zum Hauptfenster und enden mit ihm, vorher fragt Wayterm nach. Nach einem Neustart liegen alle Tabs wieder im Hauptfenster.
 - **Tab-Gruppen:** offene Tabs samt Aufteilung unter einem Namen speichern und später alle zusammen wieder öffnen
-- **Hosts:** nach Namen sortiert, mit Gruppen, Farben und Favoriten, Startbefehl je Host (z. B. `tmux new -A -s main`). Produktivserver sind überall rot markiert, und mehrzeiliges Einfügen fragt dort immer nach.
+- **Hosts:** in Ordnern, nach Namen sortiert, mit Farben und Favoriten. Karten lassen sich mit der Maus in einen Ordner ziehen, mehrere auf einmal nach ⌘-Klick (auf Windows Strg-Klick). Je Host ein Startbefehl (z. B. `tmux new -A -s main`). Produktivserver sind überall rot markiert, und mehrzeiliges Einfügen fragt dort immer nach.
 - **Sammelbefehl:** einen Befehl oder ein Snippet auf vielen Servern gleichzeitig ausführen, mit Ergebnis je Host
 - **Server-Überblick:** Auslastung, Festplatten, Prozesse sowie Docker- und Podman-Container (starten, stoppen, Logs) neben dem Terminal. Auf dem Server muss dafür nichts installiert werden. CPU, Arbeitsspeicher und Benutzer stehen auch in der Statusleiste, ohne SSH-Tab die Werte des Macs. Für die Werte eines Servers meldet sich Wayterm dort ein zweites Mal an; das lässt sich in den Terminal-Einstellungen abschalten.
 - **Eingabe:** macOS-Textnavigation (⌘←/⌘→ Zeilenanfang/-ende, ⌘⌫ Zeile löschen, ⌥←/⌥→ Wortsprung), Befehlseditor mit Verlauf pro Host (⌘E, Senden mit ⌘↵), Snippets mit Platzhaltern (`{{name}}`, `{{name:standard}}`), gespeichertes SSH-Passwort senden (⌘⌥P), Broadcast-Eingabe an frei wählbare Sitzungen
@@ -36,7 +36,7 @@ Ob eine Datei unverändert ist, zeigt der Vergleich mit `SHA256SUMS.txt` aus dem
 - **Dateien:** SFTP-Explorer mit SCP-Fallback, Mehrfachauswahl, Sortieren und Filtern, Warteschlange für Übertragungen, Zugriffsrechte ändern, Drag & Drop auch in den Finder, Editor für Remote-Dateien, Pfadzeile zum direkten Eintippen des Zielverzeichnisses (lokal und remote, z. B. `/opt` oder `~/logs`)
 - **Schlüssel:** Verwaltung der Schlüssel in `~/.ssh` (OpenSSH und PuTTY-PPK erkennen, Schlüssel erzeugen, öffentlichen Schlüssel auf einen Server bringen und die Anmeldung damit testen)
 - **Sitzungsprotokoll** in Dateien (optional, Einstellung im Terminal)
-- **Sicherung:** Hosts, Snippets, Tab-Gruppen und Einstellungen als Datei sichern und übernehmen. Passwörter sind nur dabei, wenn du ein Sicherungs-Passwort festlegst, und dann verschlüsselt.
+- **Sicherung:** Hosts, Ordner, Snippets, Tab-Gruppen und Einstellungen als Datei sichern und übernehmen. Passwörter sind nur dabei, wenn du ein Sicherungs-Passwort festlegst, und dann verschlüsselt.
 - Import von Hosts aus `~/.ssh/config`, samt ProxyJump und ProxyCommand
 
 Gespeicherte Passwörter werden mit dem Schlüsselbund von macOS oder der Datenschutz-Schnittstelle von Windows (DPAPI) verschlüsselt (Electron `safeStorage`).
@@ -79,7 +79,7 @@ Die App ist nicht notarisiert; auf anderen Macs warnt Gatekeeper beim ersten Sta
 Version in `package.json` und `package-lock.json` erhöhen, den Text des Releases nach `.github/releases/v<Version>.md` schreiben, committen und einen Tag pushen:
 
 ```sh
-git tag v1.14.1 && git push origin v1.14.1
+git tag v1.15.0 && git push origin v1.15.0
 ```
 
 GitHub baut dann beide Versionen auf eigenen Rechnern und prüft sie (`.github/workflows/release.yml`). Das Release erscheint, sobald die Windows-Version fertig ist. Die Mac-Version kommt automatisch dazu, bis dahin steht ein Hinweis im Text des Releases.

@@ -110,7 +110,7 @@ export const NewSessionMenu: React.FC<NewSessionMenuProps> = ({
           </>
         )}
         {groups.map(({ name, hosts: members }, index) => {
-          const heading = name || (hasNamedGroups ? 'Ohne Gruppe' : 'Gespeicherte SSH-Hosts');
+          const heading = name || (hasNamedGroups ? 'Ohne Ordner' : 'Gespeicherte SSH-Hosts');
           return (
             <div key={name} role="group" aria-label={heading}>
               <div

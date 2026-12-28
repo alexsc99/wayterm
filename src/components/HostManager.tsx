@@ -3,10 +3,11 @@ import { createPortal } from 'react-dom';
 import { SSHHost, SSHKeyFile, PortForward, PortForwardType, TunnelState } from '../types';
 import { applyHostEdit, cleanGroupName, findGroup } from '../utils/hostEdit';
 import { filterChoices, filterHosts, type HostFilter } from '../utils/hostFilter';
-import { groupNames } from '../utils/hostGroups';
+import { ALL_HOSTS, folderNames, hostsInView, isExistingView, type HostView } from '../utils/hostGroups';
 import { HostList } from './hosts/HostList';
 import { HostOrderFields } from './hosts/HostOrderFields';
 import { handleModalKeys, useModalFocus } from './hosts/modalFocus';
+import { useHostFolders } from './hosts/useHostFolders';
 import {
   Archive,
   Server,
@@ -106,6 +107,15 @@ const jumpChainReaches = (hosts: SSHHost[], startId: string, targetId: string): 
   return false;
 };
 
+const NoHosts: React.FC<{ text: string; children: React.ReactNode }> = ({ text, children }) => (
+  <div className="text-center py-16 bg-zinc-900/50 border border-dashed border-zinc-800 rounded-xl">
+    <Server className="w-10 h-10 text-zinc-600 mx-auto mb-3" />
+    <h3 className="text-sm font-medium text-zinc-300">Keine Hosts gefunden</h3>
+    <p className="text-xs text-zinc-500 max-w-md mx-auto mt-1 mb-4">{text}</p>
+    <div className="flex items-center justify-center gap-2">{children}</div>
+  </div>
+);
+
 interface HostManagerProps {
   hosts: SSHHost[];
   keys: SSHKeyFile[];
@@ -123,7 +133,7 @@ interface HostManagerProps {
   onImportSshConfig: () => void;
   /** Export and import of hosts and settings. */
   onOpenBackup: () => void;
-  /** Changes several hosts at once, e.g. all of a group. */
+  /** Changes several hosts at once, e.g. all of a folder. */
   onSaveHosts: (hosts: SSHHost[]) => Promise<boolean>;
   /** Opens a terminal for each of them. */
   onConnectHosts: (hosts: SSHHost[]) => void;
@@ -184,12 +194,25 @@ export const HostManager: React.FC<HostManagerProps> = ({
     }
   };
 
-  const filterPills = useMemo(() => filterChoices(hosts), [hosts]);
+  const folders = useHostFolders(hosts);
+  const [chosenView, setChosenView] = useState<HostView>(ALL_HOSTS);
+  // Like the filter: a deleted folder does not come back with the next one of that name.
+  if (!isExistingView(chosenView, folders.folders)) setChosenView(ALL_HOSTS);
+  // Whoever searches does not know the folder, so the search looks into all of them.
+  const view = localSearch.trim() === '' ? chosenView : ALL_HOSTS;
+  const viewedHosts = useMemo(() => hostsInView(hosts, view), [hosts, view]);
+
+  const changeView = (next: HostView) => {
+    setChosenView(next);
+    if (localSearch) handleSearchChange('');
+  };
+
+  const filterPills = useMemo(() => filterChoices(viewedHosts), [viewedHosts]);
   const activeFilter = filterPills.some(({ id }) => id === chosenFilter) ? chosenFilter : 'all';
-  // The filter goes away with its last host, e.g. the last favourite, and does not come back with the next one.
+  // The filter goes away with its last host, e.g. the last production server, and does not come back with the next one.
   if (activeFilter !== chosenFilter) setChosenFilter(activeFilter);
   const isFiltered = activeFilter !== 'all' || localSearch.trim() !== '';
-  const visibleHosts = useMemo(() => filterHosts(hosts, activeFilter, localSearch), [hosts, activeFilter, localSearch]);
+  const visibleHosts = useMemo(() => filterHosts(viewedHosts, activeFilter, localSearch), [viewedHosts, activeFilter, localSearch]);
 
   // Form State
   const [formData, setFormData] = useState<Partial<SSHHost>>({
@@ -204,8 +227,11 @@ export const HostManager: React.FC<HostManagerProps> = ({
   });
 
   const modalRef = useModalFocus(isAddModalOpen);
-  /** Without the edited host, so that the last one of a group can also change how its name is written. */
-  const otherGroups = useMemo(() => groupNames(hosts.filter(({ id }) => id !== editingHost?.id)), [hosts, editingHost]);
+  /** Without the edited host, so that the last one of a folder can also change how its name is written. */
+  const otherGroups = useMemo(
+    () => folderNames(hosts.filter(({ id }) => id !== editingHost?.id), folders.folders.filter((name) => name !== editingHost?.group)),
+    [hosts, folders.folders, editingHost]
+  );
   /** From another Mac, or from a folder that is not listed here. Without an option of its own the first key would seem to be chosen. */
   const isKeyUnlisted = !!formData.keyPath && !keys.some(({ path }) => path === formData.keyPath);
   const jumpCandidates = hosts.filter((h) => h.id !== editingHost?.id);
@@ -235,6 +261,8 @@ export const HostManager: React.FC<HostManagerProps> = ({
       password: '',
       passphrase: '',
       keyPath: '',
+      // Not for a new terminal: that is asked for from everywhere.
+      group: view.kind === 'folder' && !createAndConnect ? view.name || undefined : undefined,
     });
     setPortInput('22');
     setForwardDrafts([]);
@@ -354,6 +382,8 @@ export const HostManager: React.FC<HostManagerProps> = ({
       const saved = await onSaveHost(hostToSave);
       if (attempt !== saveAttemptRef.current) return;
       if (saved) {
+        // A new host has to be seen, also if it has got into another folder.
+        if (!editingHost && hostsInView([hostToSave], view).length === 0) setChosenView(ALL_HOSTS);
         closeModal();
       } else {
         setFormError('Host konnte nicht gespeichert werden. Bitte erneut versuchen.');
@@ -371,7 +401,7 @@ export const HostManager: React.FC<HostManagerProps> = ({
   };
 
   return (
-    <div className="p-6 max-w-5xl mx-auto space-y-6">
+    <div className="p-6 max-w-7xl mx-auto space-y-6">
       {/* Top action bar */}
       <div className="flex flex-col xl:flex-row xl:items-center justify-between gap-3 border-b border-zinc-800 pb-4">
         <div className="min-w-0">
@@ -430,7 +460,7 @@ export const HostManager: React.FC<HostManagerProps> = ({
             value={localSearch}
             onChange={(e) => handleSearchChange(e.target.value)}
             aria-label="Hosts suchen"
-            placeholder="Hosts suchen nach Name, Hostname, IP, Benutzer oder Gruppe..."
+            placeholder="Hosts suchen nach Name, Hostname, IP, Benutzer oder Ordner..."
             className="w-full bg-zinc-900/90 border border-zinc-800 focus:border-blue-500 rounded-xl pl-10 pr-10 py-2.5 text-sm text-zinc-100 placeholder-zinc-500 outline-none transition-colors shadow-inner"
           />
           {localSearch && (
@@ -470,34 +500,32 @@ export const HostManager: React.FC<HostManagerProps> = ({
       </div>
 
       {/* Hosts List */}
-      {visibleHosts.length === 0 ? (
-        <div className="text-center py-16 bg-zinc-900/50 border border-dashed border-zinc-800 rounded-xl">
-          <Server className="w-10 h-10 text-zinc-600 mx-auto mb-3" />
-          <h3 className="text-sm font-medium text-zinc-300">Keine Hosts gefunden</h3>
-          <p className="text-xs text-zinc-500 max-w-md mx-auto mt-1 mb-4">
-            {hosts.length === 0
-              ? 'Lege deinen ersten SSH-Server an oder importiere bestehende Hosts aus deiner ~/.ssh/config.'
-              : 'Keine Hosts entsprechen deinen Such- oder Filterkriterien.'}
-          </p>
-          <div className="flex items-center justify-center gap-2">
-            {hosts.length === 0 ? (
-              <>
-                <button
-                  onClick={openAddModal}
-                  className="inline-flex items-center gap-1.5 px-4 py-2 bg-blue-600 hover:bg-blue-500 text-white text-xs font-medium rounded-lg transition-colors"
-                >
-                  <Plus className="w-4 h-4" />
-                  Host hinzufügen
-                </button>
-                <button
-                  onClick={onImportSshConfig}
-                  className="inline-flex items-center gap-1.5 px-4 py-2 border border-zinc-700 bg-zinc-900 hover:bg-zinc-800 text-zinc-300 text-xs font-medium rounded-lg transition-colors"
-                >
-                  <DownloadCloud className="w-4 h-4" />
-                  Aus ~/.ssh/config laden
-                </button>
-              </>
-            ) : (
+      {hosts.length === 0 ? (
+        <NoHosts text="Lege deinen ersten SSH-Server an oder importiere bestehende Hosts aus deiner ~/.ssh/config.">
+          <button
+            onClick={openAddModal}
+            className="inline-flex items-center gap-1.5 px-4 py-2 bg-blue-600 hover:bg-blue-500 text-white text-xs font-medium rounded-lg transition-colors"
+          >
+            <Plus className="w-4 h-4" />
+            Host hinzufügen
+          </button>
+          <button
+            onClick={onImportSshConfig}
+            className="inline-flex items-center gap-1.5 px-4 py-2 border border-zinc-700 bg-zinc-900 hover:bg-zinc-800 text-zinc-300 text-xs font-medium rounded-lg transition-colors"
+          >
+            <DownloadCloud className="w-4 h-4" />
+            Aus ~/.ssh/config laden
+          </button>
+        </NoHosts>
+      ) : (
+        <HostList
+          hosts={hosts}
+          visibleHosts={visibleHosts}
+          folders={folders}
+          view={view}
+          onChangeView={changeView}
+          noMatches={
+            <NoHosts text="Keine Hosts entsprechen deinen Such- oder Filterkriterien.">
               <button
                 type="button"
                 onClick={() => {
@@ -508,13 +536,8 @@ export const HostManager: React.FC<HostManagerProps> = ({
               >
                 Filter zurücksetzen
               </button>
-            )}
-          </div>
-        </div>
-      ) : (
-        <HostList
-          hosts={hosts}
-          visibleHosts={visibleHosts}
+            </NoHosts>
+          }
           isFiltered={isFiltered}
           keys={keys}
           tunnels={tunnels}

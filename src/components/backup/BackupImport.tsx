@@ -239,7 +239,7 @@ export const BackupImport: React.FC<BackupImportProps> = ({ preview, hosts, erro
             <span>
               <span className="block text-xs font-medium text-zinc-300">Einstellungen übernehmen</span>
               <span className="block text-[11px] text-zinc-500">
-                {settings.join(', ')}. Snippets und Tab-Gruppen kommen zu deinen dazu, gleiche werden ersetzt. Alles andere ersetzt
+                {settings.join(', ')}. Ordner, Snippets und Tab-Gruppen kommen zu deinen dazu, gleiche werden ersetzt. Alles andere ersetzt
                 deine Einstellungen.
               </span>
             </span>

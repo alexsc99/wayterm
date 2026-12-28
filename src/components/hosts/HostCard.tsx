@@ -1,7 +1,8 @@
-import React, { useState } from 'react';
+import React, { useRef, useState } from 'react';
 import {
   AlertTriangle,
   ArrowRightLeft,
+  Check,
   Edit2,
   FolderGit2,
   FolderInput,
@@ -12,12 +13,14 @@ import {
   Route,
   Send,
   Server,
+  Square,
   Star,
   Terminal,
   Trash2,
 } from 'lucide-react';
 import type { SSHHost } from '../../types';
 import { HOST_COLOR_CLASSES, hostName } from '../../utils/hostGroups';
+import { IS_WINDOWS } from '../../utils/platform';
 import { describeForward, EXPOSED_FORWARD, isExposed } from '../../utils/tunnels';
 import { ProductionBadge } from './ProductionBadge';
 
@@ -27,6 +30,14 @@ interface HostCardProps {
   jumpHost?: SSHHost;
   keyName: string;
   hasTunnel: boolean;
+  isSelected: boolean;
+  /** Some host is selected: all cards show their checkbox. */
+  isSelecting: boolean;
+  isDragged: boolean;
+  onSelect: (mode: SelectMode) => void;
+  onClearSelection: () => void;
+  onDragStart: (event: React.DragEvent<HTMLElement>) => void;
+  onDragEnd: () => void;
   isMenuOpen: boolean;
   onOpenMenu: (anchor: HTMLElement) => void;
   onToggleFavorite: () => void;
@@ -39,6 +50,14 @@ interface HostCardProps {
   onStopTunnel: () => void;
 }
 
+/** Click on a card with a key held: ⌘ (on Windows Ctrl) adds or removes this one, Shift takes all up to it. */
+export type SelectMode = 'toggle' | 'range';
+
+const selectModeOf = (event: React.MouseEvent): SelectMode | null => {
+  if (event.shiftKey) return 'range';
+  return (IS_WINDOWS ? event.ctrlKey : event.metaKey) ? 'toggle' : null;
+};
+
 const stopPropagation = (event: React.SyntheticEvent): void => event.stopPropagation();
 
 export const HostCard: React.FC<HostCardProps> = ({
@@ -46,6 +65,13 @@ export const HostCard: React.FC<HostCardProps> = ({
   jumpHost,
   keyName,
   hasTunnel,
+  isSelected,
+  isSelecting,
+  isDragged,
+  onSelect,
+  onClearSelection,
+  onDragStart,
+  onDragEnd,
   isMenuOpen,
   onOpenMenu,
   onToggleFavorite,
@@ -59,6 +85,8 @@ export const HostCard: React.FC<HostCardProps> = ({
 }) => {
   // `declined`: the button has the focus again.
   const [deletion, setDeletion] = useState<'idle' | 'asking' | 'declined'>('idle');
+  /** The press a drag begins with. */
+  const canDragRef = useRef(false);
   const name = hostName(host);
   const address = `${host.username}@${host.hostname}:${host.port}`;
   const forwards = host.portForwards ?? [];
@@ -67,17 +95,57 @@ export const HostCard: React.FC<HostCardProps> = ({
     <div
       role="group"
       aria-label={name}
-      onDoubleClick={onConnectTerminal}
-      className="group relative bg-zinc-900/70 hover:bg-zinc-900/90 border border-zinc-800/80 hover:border-zinc-700 rounded-xl p-4 flex flex-col justify-between gap-3.5 transition-all cursor-pointer select-none"
+      draggable
+      onMouseDown={(event) => {
+        // Two pixels are enough for a drag, and then there is no click: buttons, double clicks and selecting must not become one.
+        canDragRef.current = !(event.target as HTMLElement).closest('button') && event.detail === 1 && !selectModeOf(event);
+      }}
+      onDragStart={(event) => {
+        if (canDragRef.current) onDragStart(event);
+        else event.preventDefault();
+      }}
+      onDragEnd={onDragEnd}
+      onClick={(event) => {
+        if ((event.target as HTMLElement).closest('button')) return;
+        const mode = selectModeOf(event);
+        if (mode) onSelect(mode);
+        else onClearSelection();
+      }}
+      onDoubleClick={(event) => {
+        if (!selectModeOf(event)) onConnectTerminal();
+      }}
+      className={`group relative border rounded-xl p-4 flex flex-col justify-between gap-3.5 transition-all cursor-pointer select-none ${
+        isSelected
+          ? 'bg-blue-500/10 border-blue-500'
+          : 'bg-zinc-900/70 hover:bg-zinc-900/90 border-zinc-800/80 hover:border-zinc-700'
+      } ${isDragged ? 'opacity-50' : ''}`}
     >
       {host.color && (
         <span aria-hidden="true" className={`absolute left-0 inset-y-3 w-1 rounded-r-full ${HOST_COLOR_CLASSES[host.color].dot}`} />
       )}
       <div className="flex items-start justify-between gap-2">
         <div className="flex items-start gap-3 min-w-0">
-          <div className="w-9 h-9 rounded-lg bg-blue-500/10 border border-blue-500/20 flex items-center justify-center text-blue-400 shrink-0 mt-0.5">
-            <Server className="w-4 h-4" />
-          </div>
+          <button
+            type="button"
+            role="checkbox"
+            aria-checked={isSelected}
+            aria-label={`${name} auswählen`}
+            title={`Auswählen (auch ${IS_WINDOWS ? 'Strg' : '⌘'}-Klick auf die Karte)`}
+            onClick={(event) => onSelect(event.shiftKey ? 'range' : 'toggle')}
+            onDoubleClick={stopPropagation}
+            className={`group/select w-9 h-9 rounded-lg border flex items-center justify-center shrink-0 mt-0.5 transition-colors ${
+              isSelected ? 'bg-blue-600 border-blue-500 text-white' : 'bg-blue-500/10 hover:bg-blue-500/20 border-blue-500/20 text-blue-400'
+            }`}
+          >
+            {isSelected ? (
+              <Check className="w-4 h-4" />
+            ) : (
+              <>
+                <Server className={`w-4 h-4 ${isSelecting ? 'hidden' : 'group-hover/select:hidden group-focus-visible/select:hidden'}`} />
+                <Square className={`w-4 h-4 ${isSelecting ? '' : 'hidden group-hover/select:block group-focus-visible/select:block'}`} />
+              </>
+            )}
+          </button>
           <div className="min-w-0">
             <div className="flex items-center gap-2 flex-wrap">
               <span className="max-w-full flex items-center gap-2">
@@ -274,7 +342,7 @@ export const HostCard: React.FC<HostCardProps> = ({
 
         <div className="flex items-center gap-1 shrink-0">
           {forwards.length === 0 && (
-            <span className="text-[11px] text-zinc-500 opacity-0 group-hover:opacity-100 transition-opacity hidden xl:flex items-center gap-1 select-none pointer-events-none">
+            <span className="text-[11px] text-zinc-500 opacity-0 group-hover:opacity-100 transition-opacity hidden [@container_(min-width:76rem)]:flex items-center gap-1 select-none pointer-events-none">
               <MousePointerClick className="w-3 h-3 text-zinc-400" />
               <span>Doppelklick zum Verbinden</span>
             </span>
@@ -286,8 +354,8 @@ export const HostCard: React.FC<HostCardProps> = ({
             onDoubleClick={stopPropagation}
             aria-haspopup="menu"
             aria-expanded={isMenuOpen}
-            aria-label={`Gruppe von ${name} ändern`}
-            title="In eine Gruppe verschieben"
+            aria-label={`Ordner von ${name} ändern`}
+            title="In einen Ordner verschieben"
             className="p-1.5 hover:bg-zinc-800 rounded-lg text-zinc-400 hover:text-zinc-200 transition-colors"
           >
             <FolderInput className="w-4 h-4" />

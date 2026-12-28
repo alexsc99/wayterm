@@ -33,6 +33,10 @@ export const patchHost = (
 export const moveGroup = (hosts: readonly SSHHost[], from: string, to: string | undefined): SSHHost[] =>
   hosts.filter((host) => host.group === from).map((host) => ({ ...host, group: to }));
 
+/** Hosts moved to a folder or, without a name, out of theirs. Those that are there already are left out. */
+export const moveHosts = (hosts: readonly SSHHost[], ids: readonly string[], to: string | undefined): SSHHost[] =>
+  hosts.filter(({ id, group }) => ids.includes(id) && (group ?? '') !== (to ?? '')).map((host) => ({ ...host, group: to }));
+
 /** Empty fields of a form are missing in the saved host. */
 const comparable = (value: unknown): string => {
   const isEmpty = !value || (Array.isArray(value) && value.length === 0);

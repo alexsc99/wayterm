@@ -154,7 +154,7 @@ describe('SFTPExplorer', () => {
   it('shows the first server, its groups and the mark for production', () => {
     const markup = render([{ ...web, isProduction: true, group: 'Kunden' }, { ...web, id: 'db', label: 'DB' }]);
     expect(markup).toContain('<optgroup label="Kunden">');
-    expect(markup).toContain('<optgroup label="Ohne Gruppe">');
+    expect(markup).toContain('<optgroup label="Ohne Ordner">');
     expect(count(markup, '>PROD<')).toBe(1);
     // Until it is listed nothing can be sent there
     expect(markup).toContain('Der Ordner wird geladen …');

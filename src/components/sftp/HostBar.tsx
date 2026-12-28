@@ -34,7 +34,7 @@ export const HostBar: React.FC<HostBarProps> = ({ hosts, selectedHost, onSelectH
       >
         <option value="" disabled>Server auswählen</option>
         {groups.map(({ name, hosts: members }) =>
-          groups.length === 1 && !name ? options(members) : <optgroup key={name} label={name || 'Ohne Gruppe'}>{options(members)}</optgroup>
+          groups.length === 1 && !name ? options(members) : <optgroup key={name} label={name || 'Ohne Ordner'}>{options(members)}</optgroup>
         )}
       </select>
       {selectedHost?.isProduction && <ProductionBadge />}

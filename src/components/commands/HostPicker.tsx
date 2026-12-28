@@ -43,7 +43,7 @@ const GroupHeading: React.FC<{ group: HostGroup; selectedIds: ReadonlySet<string
         onChange={() => onSelect(group.hosts.map(({ id }) => id), !isComplete)}
         className="shrink-0 accent-blue-500"
       />
-      <span className="min-w-0 flex-1 truncate" title={group.name || undefined}>{group.name || 'Ohne Gruppe'}</span>
+      <span className="min-w-0 flex-1 truncate" title={group.name || undefined}>{group.name || 'Ohne Ordner'}</span>
       <span className="shrink-0 font-normal tabular-nums">{count}/{group.hosts.length}</span>
     </label>
   );
@@ -113,7 +113,7 @@ export const HostPicker = memo<HostPickerProps>(({ hosts, selectedIds, onSelect 
           </p>
         )}
         {groups.map((group) => (
-          <div key={group.name} role="group" aria-label={group.name || 'Ohne Gruppe'} className="pt-1">
+          <div key={group.name} role="group" aria-label={group.name || 'Ohne Ordner'} className="pt-1">
             {hasGroups && <GroupHeading group={group} selectedIds={selectedIds} onSelect={onSelect} />}
             {group.hosts.map((host) => (
               <HostRow key={host.id} host={host} isSelected={selectedIds.has(host.id)} onSelect={onSelect} />

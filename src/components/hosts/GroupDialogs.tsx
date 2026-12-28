@@ -11,7 +11,7 @@ const countHosts = (count: number): string => (count === 1 ? '1 Host' : `${count
 interface GroupNameFieldProps {
   value: string;
   onChange: (value: string) => void;
-  /** What happens if there is a group with this name. */
+  /** What happens if there is a folder with this name. */
   note?: string;
 }
 
@@ -20,7 +20,7 @@ const GroupNameField: React.FC<GroupNameFieldProps> = ({ value, onChange, note }
   return (
     <div>
       <label htmlFor={id} className="block text-xs font-medium text-zinc-400 mb-1">
-        Name der Gruppe
+        Name des Ordners
       </label>
       <input
         id={id}
@@ -40,7 +40,7 @@ const GroupNameField: React.FC<GroupNameFieldProps> = ({ value, onChange, note }
 
 interface RenameGroupDialogProps {
   name: string;
-  /** Number of hosts in each group. */
+  /** Number of hosts in each folder. */
   groupSizes: ReadonlyMap<string, number>;
   onRename: (name: string) => Promise<boolean>;
   onClose: () => void;
@@ -53,7 +53,7 @@ export const RenameGroupDialog: React.FC<RenameGroupDialogProps> = ({ name, grou
   return (
     <HostDialog
       icon={Pencil}
-      title={`Gruppe „${name}“ umbenennen`}
+      title={`Ordner „${name}“ umbenennen`}
       submitLabel={existing ? 'Zusammenlegen' : 'Umbenennen'}
       isSubmitDisabled={!newName || newName === name}
       onSubmit={() => onRename(existing ?? newName)}
@@ -62,33 +62,37 @@ export const RenameGroupDialog: React.FC<RenameGroupDialogProps> = ({ name, grou
       <GroupNameField
         value={typed}
         onChange={setTyped}
-        note={existing && `Die Gruppe „${existing}“ gibt es schon (${countHosts(groupSizes.get(existing) ?? 0)}). Beide Gruppen werden zu einer zusammengelegt.`}
+        note={existing && `Den Ordner „${existing}“ gibt es schon (${countHosts(groupSizes.get(existing) ?? 0)}). Beide werden zu einem zusammengelegt.`}
       />
     </HostDialog>
   );
 };
 
 interface NewGroupDialogProps {
-  host: SSHHost;
+  /** Come into the new folder. Without any it stays empty. */
+  hosts: SSHHost[];
   groups: string[];
-  onMove: (group: string) => Promise<boolean>;
+  onCreate: (group: string) => Promise<boolean>;
   onClose: () => void;
 }
 
-export const NewGroupDialog: React.FC<NewGroupDialogProps> = ({ host, groups, onMove, onClose }) => {
+export const NewGroupDialog: React.FC<NewGroupDialogProps> = ({ hosts, groups, onCreate, onClose }) => {
   const [typed, setTyped] = useState('');
   const existing = findGroup(typed, groups);
+  const isEmpty = hosts.length === 0;
+  const isOne = hosts.length === 1;
+  const note = existing && `Den Ordner „${existing}“ gibt es schon.${isEmpty ? '' : isOne ? ' Der Host kommt dazu.' : ' Die Hosts kommen dazu.'}`;
   return (
     <HostDialog
       icon={FolderPlus}
-      title="Neue Gruppe"
-      submitLabel={existing ? 'Verschieben' : 'Anlegen'}
-      isSubmitDisabled={!cleanGroupName(typed)}
-      onSubmit={() => onMove(existing ?? cleanGroupName(typed))}
+      title="Neuer Ordner"
+      submitLabel={existing && !isEmpty ? 'Verschieben' : 'Anlegen'}
+      isSubmitDisabled={!cleanGroupName(typed) || (isEmpty && existing !== undefined)}
+      onSubmit={() => onCreate(existing ?? cleanGroupName(typed))}
       onClose={onClose}
     >
-      <p>„{hostName(host)}“ kommt in diese Gruppe.</p>
-      <GroupNameField value={typed} onChange={setTyped} note={existing && `Die Gruppe „${existing}“ gibt es schon. Der Host kommt dazu.`} />
+      {!isEmpty && <p>{isOne ? `„${hostName(hosts[0])}“ kommt` : `${hosts.length} Hosts kommen`} in diesen Ordner.</p>}
+      <GroupNameField value={typed} onChange={setTyped} note={note} />
     </HostDialog>
   );
 };
@@ -100,12 +104,16 @@ interface DissolveGroupDialogProps {
   onClose: () => void;
 }
 
+const whatStays = (hostCount: number): string => {
+  if (hostCount === 0) return 'Der Ordner ist leer.';
+  return hostCount === 1
+    ? 'Der Host darin bleibt erhalten und gehört danach zu keinem Ordner.'
+    : `Die ${hostCount} Hosts darin bleiben erhalten und gehören danach zu keinem Ordner.`;
+};
+
 export const DissolveGroupDialog: React.FC<DissolveGroupDialogProps> = ({ name, hostCount, onDissolve, onClose }) => (
-  <HostDialog icon={FolderX} title={`Gruppe „${name}“ auflösen`} submitLabel="Auflösen" isQuestion onSubmit={onDissolve} onClose={onClose}>
-    <p>
-      {hostCount === 1 ? 'Der Host bleibt erhalten und gehört' : `Die ${hostCount} Hosts bleiben erhalten und gehören`} danach zu
-      keiner Gruppe.
-    </p>
+  <HostDialog icon={FolderX} title={`Ordner „${name}“ löschen`} submitLabel="Ordner löschen" isQuestion onSubmit={onDissolve} onClose={onClose}>
+    <p>{whatStays(hostCount)}</p>
   </HostDialog>
 );
 
