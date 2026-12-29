@@ -194,6 +194,15 @@ describe('search and filters', () => {
     expect(filterHosts(hosts, 'production', 'shop')).toEqual([]);
   });
 
+  it('finds hosts by the name of their login where that is known', () => {
+    const [first, ...others] = hosts;
+    const withLogin = [{ ...first, loginId: 'l1' }, ...others];
+    const names = new Map([['l1', 'Zentrale Verwaltung']]);
+    expect(filterHosts(withLogin, 'all', 'verwaltung', names)).toEqual([withLogin[0]]);
+    expect(filterHosts(withLogin, 'all', 'verwaltung')).toEqual([]);
+    expect(filterHosts(withLogin, 'all', '', names)).toEqual(withLogin);
+  });
+
   it('offers production servers only if there are any', () => {
     const counts = (list: SSHHost[]) => Object.fromEntries(filterChoices(list).map(({ id, count }) => [id, count]));
     expect(counts(hosts)).toEqual({ all: 2, production: 1, key: 1, password: 1, port22: 1, customPort: 1 });

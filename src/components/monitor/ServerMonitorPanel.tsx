@@ -26,6 +26,8 @@ interface ServerMonitorPanelProps {
   /** Without a connection of the terminal the panel does not open a login on its own. */
   isConnected?: boolean;
   withCredentials: WithCredentials;
+  /** Every new answer, with the host and the secrets that have worked. */
+  onStatus?: (host: SSHHost, status: ServerStatus) => void;
   onClose: () => void;
   onShowToast?: (message: string, type?: 'success' | 'error' | 'warning' | 'info', duration?: number) => void;
 }
@@ -33,7 +35,7 @@ interface ServerMonitorPanelProps {
 /** Load, disks, processes and containers of a server, next to its terminal. */
 export const ServerMonitorPanel: React.FC<ServerMonitorPanelProps> = (props) => <PanelOfHost key={serverKey(props.host)} {...props} />;
 
-const PanelOfHost: React.FC<ServerMonitorPanelProps> = ({ host, isVisible, isConnected = true, withCredentials, onClose, onShowToast }) => {
+const PanelOfHost: React.FC<ServerMonitorPanelProps> = ({ host, isVisible, isConnected = true, withCredentials, onStatus, onClose, onShowToast }) => {
   const [status, setStatus] = useState<ServerStatus | null>(null);
   const [problem, setProblem] = useState<string | null>(null);
   const [isRetrying, setIsRetrying] = useState(false);
@@ -78,6 +80,7 @@ const PanelOfHost: React.FC<ServerMonitorPanelProps> = ({ host, isVisible, isCon
       setStatus(answer);
       setProblem(null);
       setIsRetrying(false);
+      onStatus?.(accessRef.current, answer);
     },
     onFailure: ({ message }) => {
       if (isNobodyWatching(message)) return 'as usual';

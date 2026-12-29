@@ -1,5 +1,5 @@
 import type { SSHHost } from '../types';
-import { serverAddress } from './credentials';
+import { serverAddress, withCurrentLogin } from './credentials';
 
 /** Whether a host still leads to the same account on the same server, in the same way. */
 export const hasSameLogin = (a: SSHHost, b: SSHHost): boolean =>
@@ -17,5 +17,10 @@ export function savedVersion(chosen: SSHHost, hosts: readonly SSHHost[]): SSHHos
   if (!saved) return chosen;
   if (!hasSameLogin(saved, chosen)) return saved;
   const { password, passphrase, jumpSecrets } = chosen;
+  if (saved.loginId) {
+    if (chosen.loginId || !(password || passphrase)) return { ...saved, jumpSecrets };
+    // What was typed for this server alone goes before that of the login, which may be right for all others.
+    return withCurrentLogin({ ...saved, loginId: undefined, password, passphrase, jumpSecrets }, hosts);
+  }
   return { ...saved, password: saved.password || password, passphrase: saved.passphrase || passphrase, jumpSecrets };
 }

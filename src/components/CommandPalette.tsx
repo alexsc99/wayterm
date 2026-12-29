@@ -9,8 +9,10 @@ import {
   Cable,
   CornerDownLeft,
   Palette,
+  LayoutDashboard,
   ListChecks,
   Gauge,
+  IdCard,
   Archive,
   Layers,
   X,
@@ -41,6 +43,7 @@ export interface CommandPaletteProps {
   /** Asks for the name of a new tab group. */
   onSaveWorkspace: () => void;
   onToggleMonitor: () => void;
+  onOpenLogins: () => void;
   onOpenBackup: () => void;
   onOpenAppearance?: () => void;
   appThemeId?: string;
@@ -79,6 +82,7 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
   onOpenSavedWorkspace,
   onSaveWorkspace,
   onToggleMonitor,
+  onOpenLogins,
   onOpenBackup,
   onOpenAppearance,
   appThemeId,
@@ -132,6 +136,18 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
   const allItems = useMemo<PaletteItem[]>(() => {
     const items: PaletteItem[] = [
       // Built-in Navigation
+      {
+        id: 'nav-dashboard',
+        category: 'Aktionen',
+        title: 'Zum Dashboard wechseln',
+        subtitle: 'Auslastung aller Server',
+        icon: LayoutDashboard,
+        badge: 'Navigation',
+        action: () => {
+          onSelectTab('dashboard');
+          onClose();
+        },
+      },
       {
         id: 'nav-hosts',
         category: 'Aktionen',
@@ -240,6 +256,18 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
         icon: Gauge,
         action: () => {
           onToggleMonitor();
+          onClose();
+        },
+      },
+      {
+        id: 'logins-open',
+        category: 'Aktionen',
+        title: 'Zugangsdaten verwalten …',
+        subtitle: 'Benutzer mit Passwort oder Key, die mehrere Hosts benutzen',
+        icon: IdCard,
+        opensDialog: true,
+        action: () => {
+          onOpenLogins();
           onClose();
         },
       },
@@ -377,6 +405,7 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
     onOpenSavedWorkspace,
     onSaveWorkspace,
     onToggleMonitor,
+    onOpenLogins,
     onOpenBackup,
     onClose,
     onOpenAppearance,

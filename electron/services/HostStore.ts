@@ -2,10 +2,15 @@ import fs from 'fs';
 import path from 'path';
 import os from 'os';
 import crypto from 'crypto';
-import { app, dialog, safeStorage } from 'electron';
-import { PortForward, PortForwardType, SSHConfigHost, SSHHost } from '../../src/types';
+import { app, dialog } from 'electron';
+import {
+  AssignmentLoss, LoginChange, LoginEdit, LoginSecret, PortForward, PortForwardType, SavedLogin, SSHConfigHost, SSHHost,
+} from '../../src/types';
+import { MAX_JUMP_HOPS } from '../../src/utils/credentials';
 import { HOST_COLORS } from '../../src/utils/hostGroups';
+import { dataOf, describeLogin, editLogin, LoginStore, openSecret, placeOf, type LoginData, type LoginEntry } from './LoginStore';
 import { UNSAFE_VALUE } from './proxyCommand';
+import { atomicWrite, decryptSecret, encryptSecret, isEncrypted, isSecureStorageAvailable } from './secretStorage';
 
 const MAX_GROUP_LENGTH = 60;
 
@@ -48,9 +53,45 @@ function sanitizePortForwards(raw: unknown): PortForward[] {
   return forwards;
 }
 
+/** `host` with the data of its login in place of its own. If the login is gone, the host keeps what it has. */
+function withLogin(host: SSHHost, logins: ReadonlyMap<string, LoginData>): SSHHost {
+  const login = logins.get(host.loginId ?? '');
+  if (!login) return host;
+  const { password: _password, keyPath: _keyPath, passphrase: _passphrase, ...own } = host;
+  return { ...own, ...login };
+}
+
+/**
+ * Versions before 1.17 drop the login of all hosts when they save one. A host gets it back if it still leads to the same
+ * server with the same data. The secret is missing then, unless somebody has typed it there again.
+ */
+function restoreLogin(host: SSHHost, logins: readonly LoginEntry[]): SSHHost {
+  const login = logins.find(({ hosts }) => hosts[host.id] === placeOf(host));
+  if (host.loginId || !login) return host;
+  const data = dataOf(login);
+  const isSame = (['username', 'authType', 'keyPath'] as const).every((field) => host[field] === data[field]) &&
+    (['password', 'passphrase'] as const).every((field) => !host[field] || host[field] === data[field]);
+  return isSame ? { ...host, loginId: login.id } : host;
+}
+
+/** Hosts for which something changes if this login does: those that use it, and those behind one of them. */
+function hostsWithLogin(hosts: readonly SSHHost[], loginId: string): string[] {
+  const byId = new Map(hosts.map((host) => [host.id, host]));
+  const uses = (host: SSHHost | undefined, hops = 0): boolean =>
+    host !== undefined && hops <= MAX_JUMP_HOPS && (host.loginId === loginId || uses(byId.get(host.jumpHostId ?? ''), hops + 1));
+  return hosts.filter((host) => uses(host)).map(({ id }) => id);
+}
+
+/** A login as it comes from a backup. */
+export interface ImportedLogin extends Pick<LoginEdit, 'name' | 'username' | 'authType' | 'keyPath' | 'isDefault' | 'secret'> {
+  id: string;
+  createdAt: number;
+}
+
 export class HostStore {
   private hostsPath: string = '';
   private initialized: boolean = false;
+  private readonly logins = new LoginStore(() => path.join(path.dirname(this.hostsPath), 'logins.json'));
 
   constructor() {
     this.ensureInit();
@@ -81,26 +122,12 @@ export class HostStore {
     }
   }
 
-  private isSecureStorageAvailable(): boolean {
-    return safeStorage.isEncryptionAvailable() &&
-      (process.platform !== 'linux' || safeStorage.getSelectedStorageBackend() !== 'basic_text');
-  }
-
-  private encryptSecret(value: string): string {
-    if (!value) return value;
-    if (!this.isSecureStorageAvailable()) {
-      throw new Error('Sichere Speicherung ist nicht verfügbar. Zugangsdaten wurden nicht gespeichert.');
-    }
-    return 'enc:v1:' + safeStorage.encryptString(value).toString('base64');
-  }
-
   private decryptSecret(value: string): string {
-    if (!value || !value.startsWith('enc:v1:')) return value;
-    if (!this.isSecureStorageAvailable()) {
+    if (!isSecureStorageAvailable()) {
       throw new Error('Sichere Speicherung ist nicht verfügbar. Zugangsdaten können nicht gelesen werden.');
     }
     try {
-      return safeStorage.decryptString(Buffer.from(value.slice('enc:v1:'.length), 'base64'));
+      return decryptSecret(value);
     } catch {
       throw new Error('Gespeicherte Zugangsdaten konnten nicht entschlüsselt werden. Die Hostdatei wurde nicht verändert.');
     }
@@ -132,6 +159,7 @@ export class HostStore {
     const passphrase = typeof raw.passphrase === 'string' ? raw.passphrase : '';
     const decryptedPassword = password;
     const decryptedPassphrase = passphrase;
+    const loginId = typeof raw.loginId === 'string' ? raw.loginId.trim() : '';
     const jumpHostId = typeof raw.jumpHostId === 'string' ? raw.jumpHostId.trim() : '';
     const proxyCommand = typeof raw.proxyCommand === 'string' ? raw.proxyCommand.trim() : '';
     const portForwards = sanitizePortForwards(raw.portForwards);
@@ -151,6 +179,7 @@ export class HostStore {
       ...(typeof raw.password === 'string' && raw.password.length > 0 && decryptedPassword.length > 0 ? { password: decryptedPassword } : {}),
       ...(typeof raw.keyPath === 'string' && raw.keyPath.trim() ? { keyPath: raw.keyPath.trim() } : {}),
       ...(typeof raw.passphrase === 'string' && raw.passphrase.length > 0 && decryptedPassphrase.length > 0 ? { passphrase: decryptedPassphrase } : {}),
+      ...(loginId ? { loginId } : {}),
       ...(jumpHostId && jumpHostId !== id ? { jumpHostId } : {}),
       ...(proxyCommand && proxyCommand.toLowerCase() !== 'none' && !jumpHostId ? { proxyCommand } : {}),
       ...(raw.agentForwarding === true ? { agentForwarding: true } : {}),
@@ -164,15 +193,36 @@ export class HostStore {
     };
   }
 
-  private persistHosts(hosts: SSHHost[]): void {
-    const diskHosts = hosts.map(h => ({
-      ...h,
-      ...(typeof h.password === 'string' && h.password.length > 0 ? { password: this.encryptSecret(h.password) } : {}),
-      ...(typeof h.passphrase === 'string' && h.passphrase.length > 0 ? { passphrase: this.encryptSecret(h.passphrase) } : {})
-    }));
-    this.atomicWrite(this.hostsPath, JSON.stringify(diskHosts, null, 2));
+  /**
+   * The only place that writes the hosts. Returns them as they will be read again: with the data of their logins, whatever
+   * the caller has passed. The secret of a login is not written, everything else of it is, for other apps and older versions.
+   */
+  private persistHosts(hosts: SSHHost[]): SSHHost[] {
+    const entries = this.logins.readIfPossible();
+    const logins = this.readLoginData(entries ?? []);
+    const complete = hosts.map((host) => withLogin(host, logins));
+    // Versions before 1.17 leave the field out, so it tells whether a host has no login or has lost it there.
+    const hasLogins = entries === undefined || entries.length > 0;
+    const diskHosts = complete.map((host) => {
+      const { password, passphrase, ...rest } = hasLogins ? { ...host, loginId: host.loginId ?? null } : host;
+      // A login that is gone does not have them, so the host needs its own.
+      if (logins.has(host.loginId ?? '')) return rest;
+      return {
+        ...rest,
+        ...(password ? { password: encryptSecret(password) } : {}),
+        ...(passphrase ? { passphrase: encryptSecret(passphrase) } : {}),
+      };
+    });
+    atomicWrite(this.hostsPath, JSON.stringify(diskHosts, null, 2));
+    this.logins.rememberHosts(complete);
+    return complete;
   }
 
+  private readLoginData(entries: readonly LoginEntry[]): Map<string, LoginData> {
+    return new Map(entries.map((entry) => [entry.id, dataOf(entry)]));
+  }
+
+  /** All hosts, with the data of their logins. */
   public getHosts(): SSHHost[] {
     this.ensureInit();
     if (!this.hostsPath) throw new Error('Hostspeicher konnte nicht initialisiert werden.');
@@ -199,14 +249,14 @@ export class HostStore {
       for (const key of ['password', 'passphrase'] as const) {
         const value = raw[key];
         if (typeof value !== 'string' || !value) continue;
-        if (!value.startsWith('enc:v1:')) {
+        if (!isEncrypted(value)) {
           needsMigration = true;
           continue;
         }
         try {
           decoded[key] = this.decryptSecret(value);
         } catch (error) {
-          if (!this.isSecureStorageAvailable()) throw error;
+          if (!isSecureStorageAvailable()) throw error;
           const choice = dialog.showMessageBoxSync({
             type: 'warning',
             title: 'Zugangsdaten wiederherstellen',
@@ -231,8 +281,13 @@ export class HostStore {
       const backup = `${this.hostsPath}.recovery.${crypto.randomBytes(12).toString('hex')}.bak`;
       fs.writeFileSync(backup, data, { mode: 0o600, flag: 'wx' });
     }
-    if (needsMigration) this.persistHosts(hosts);
-    return hosts;
+    const logins = this.logins.readIfPossible() ?? [];
+    const complete = hosts.map((host, index) => ('loginId' in (parsed as object[])[index] ? host : restoreLogin(host, logins)));
+    // At once, because the login itself may be the next to change.
+    const isRestored = complete.some((host, index) => host !== hosts[index]);
+    if (needsMigration || isRestored) return this.persistHosts(complete);
+    const loginData = this.readLoginData(logins);
+    return complete.map((host) => withLogin(host, loginData));
   }
 
   public migrateHosts(legacyHosts: unknown): SSHHost[] {
@@ -240,6 +295,7 @@ export class HostStore {
       throw new Error('Die alten Hostdaten haben ein ungültiges Format.');
     }
     const hosts = this.getHosts();
+    const logins = new Set(this.logins.readIfPossible()?.map(({ id }) => id));
     for (const item of legacyHosts) {
       if (!item || typeof item !== 'object' || Array.isArray(item)) {
         throw new Error('Die alten Hostdaten enthalten ungültige Einträge.');
@@ -254,7 +310,9 @@ export class HostStore {
         if (existing.hostname !== host.hostname || existing.port !== host.port ||
             existing.username !== host.username ||
             (existing.password && host.password && existing.password !== host.password) ||
-            (existing.passphrase && host.passphrase && existing.passphrase !== host.passphrase)) {
+            (existing.passphrase && host.passphrase && existing.passphrase !== host.passphrase) ||
+            // It would not take over a secret that its login does not have.
+            (logins.has(existing.loginId ?? '') && ((!existing.password && host.password) || (!existing.passphrase && host.passphrase)))) {
           const alreadyImported = hosts.some(h =>
             h.hostname === host.hostname && h.port === host.port && h.username === host.username &&
             h.label === host.label && h.authType === host.authType && h.createdAt === host.createdAt &&
@@ -267,8 +325,7 @@ export class HostStore {
         }
       }
     }
-    this.persistHosts(hosts);
-    return hosts;
+    return this.persistHosts(hosts);
   }
 
   public saveHost(host: SSHHost): SSHHost[] {
@@ -288,8 +345,7 @@ export class HostStore {
         hosts.push(sanitizedHost);
       }
 
-      this.persistHosts(hosts);
-      return hosts;
+      return this.persistHosts(hosts);
     } catch (err) {
       console.error('Failed to save host to disk:', err);
       throw err;
@@ -307,8 +363,7 @@ export class HostStore {
       if (index >= 0) hosts[index] = host;
       else hosts.push(host);
     }
-    if (changed.length > 0) this.persistHosts(hosts);
-    return hosts;
+    return changed.length > 0 ? this.persistHosts(hosts) : hosts;
   }
 
   public deleteHost(id: string): SSHHost[] {
@@ -323,26 +378,103 @@ export class HostStore {
       for (const host of hosts) {
         if (host.jumpHostId === targetId) delete host.jumpHostId;
       }
-      this.persistHosts(hosts);
-      return hosts;
+      return this.persistHosts(hosts);
     } catch (err) {
       console.error('Failed to delete host from disk:', err);
       throw err;
     }
   }
 
-  // Write encrypted data to a private temporary file before replacing the original.
-  private atomicWrite(targetPath: string, content: string): void {
-    const dir = path.dirname(targetPath);
-    fs.mkdirSync(dir, { recursive: true });
-    const tempPath = `${targetPath}.tmp.${crypto.randomBytes(12).toString('hex')}`;
-    try {
-      fs.writeFileSync(tempPath, content, { encoding: 'utf-8', mode: 0o600, flag: 'wx' });
-      fs.renameSync(tempPath, targetPath);
-    } catch (err) {
-      try { fs.unlinkSync(tempPath); } catch {}
-      throw err;
+  // ── Logins that several hosts share ────────────────────────────────────
+
+  /** Throws if their file is damaged. */
+  public getLogins(): SavedLogin[] {
+    return this.logins.read().map(describeLogin);
+  }
+
+  /** For a backup, with their secrets. Throws like `getLogins`, so that no backup lacks them without a word. */
+  public getLoginsWithSecrets(): (SavedLogin & { secret?: string })[] {
+    return this.logins.read().map((entry) => ({ ...describeLogin(entry), secret: openSecret(entry) }));
+  }
+
+  /** Creates or changes a login. `affected`: hosts that log in with other data from now on. */
+  public saveLogin(edit: LoginEdit): LoginChange & { id: string; affected: string[] } {
+    const former = this.logins.read();
+    const index = former.findIndex(({ id }) => id === edit.id);
+    if (edit.id !== undefined && index < 0) throw new Error('Diese Zugangsdaten gibt es nicht mehr.');
+    const entry = editLogin(edit, former[index]);
+    const entries = index < 0 ? [...former, entry] : former.with(index, entry);
+    const hosts = this.changeLogins(entries.map((other) => (entry.isDefault && other !== entry ? { ...other, isDefault: undefined } : other)));
+    const isChanged = index >= 0 && JSON.stringify(dataOf(former[index])) !== JSON.stringify(dataOf(entry));
+    return { logins: this.getLogins(), hosts, id: entry.id, affected: isChanged ? hostsWithLogin(hosts, entry.id) : [] };
+  }
+
+  /** Saves a secret that has worked. Changes nothing if the login is for another account or key by now, or gone. */
+  public saveLoginSecret({ secret, ...expected }: LoginSecret): LoginChange & { affected: string[] } {
+    const login = this.logins.read().find(({ id }) => id === expected.id);
+    const isSame = login && (['username', 'authType', 'keyPath'] as const).every((field) => login[field] === expected[field]);
+    if (!isSame) return { logins: this.getLogins(), hosts: this.getHosts(), affected: [] };
+    return this.saveLogin({ ...login, secret });
+  }
+
+  /** The hosts that use the login keep its data as their own. */
+  public deleteLogin(id: string): LoginChange {
+    const entries = this.logins.read();
+    const hosts = this.getHosts();
+    const isUsed = hosts.some(({ loginId }) => loginId === id);
+    if (isUsed && !isSecureStorageAvailable() && entries.some((entry) => entry.id === id && entry.secret !== undefined)) {
+      throw new Error('Sichere Speicherung ist nicht verfügbar. Das Passwort ginge verloren, deshalb wurde nichts gelöscht.');
     }
+    // First the hosts: the other way round a crash in between would lose the password.
+    if (isUsed) {
+      this.persistHosts(hosts.map((host) => (host.loginId === id ? { ...host, loginId: undefined } : host)));
+    }
+    try {
+      this.logins.write(this.logins.read().filter((entry) => entry.id !== id));
+    } catch (error) {
+      // Nothing is deleted then, so they go on using it.
+      if (isUsed) this.persistHosts(hosts);
+      throw error;
+    }
+    return { logins: entries.filter((entry) => entry.id !== id).map(describeLogin), hosts: this.getHosts() };
+  }
+
+  /** What these hosts would lose with the login. Those that lose nothing are left out. */
+  public assignmentLosses(loginId: string, hostIds: readonly string[]): AssignmentLoss[] {
+    const logins = this.readLoginData(this.logins.read());
+    const login = logins.get(loginId);
+    if (!login) throw new Error('Diese Zugangsdaten gibt es nicht mehr.');
+    return this.getHosts().flatMap((host) => {
+      if (!hostIds.includes(host.id) || host.loginId === loginId) return [];
+      const { username, password, passphrase, keyPath } = host;
+      const isOwn = !logins.has(host.loginId ?? '');
+      const losesSecret = isOwn && ((!!password && password !== login.password) || (!!passphrase && passphrase !== login.passphrase));
+      const losesKey = isOwn && keyPath !== undefined && keyPath !== login.keyPath;
+      if (!losesSecret && !losesKey && username === login.username) return [];
+      return [{ hostId: host.id, losesSecret, ...(losesKey ? { keyPath } : {}), ...(username === login.username ? {} : { username }) }];
+    });
+  }
+
+  /** Saves logins and hosts of a backup: all of them or, if something fails, none. `affected`: see `saveLogin`. */
+  public importAll(logins: readonly ImportedLogin[], hosts: SSHHost[]): { hosts: SSHHost[]; affected: string[] } {
+    if (logins.length === 0) return { hosts: this.saveHosts(hosts), affected: [] };
+    const entries = new Map(this.logins.read().map((entry) => [entry.id, entry]));
+    for (const login of logins) {
+      entries.set(login.id, editLogin(login, entries.get(login.id) ?? { ...login, secret: undefined, hosts: {} }));
+    }
+    const saved = this.logins.writeWith([...entries.values()], () => {
+      const all = this.saveHosts(hosts);
+      return hosts.length > 0 ? all : this.persistHosts(all);
+    });
+    return { hosts: saved, affected: [...new Set(logins.flatMap(({ id }) => hostsWithLogin(saved, id)))] };
+  }
+
+  /** The hosts are always written as well: they hold a copy of what is not secret. */
+  private changeLogins(entries: LoginEntry[]): SSHHost[] {
+    return this.logins.writeWith(entries, () => {
+      const hosts = this.getHosts();
+      return hosts.some(({ loginId }) => loginId) ? this.persistHosts(hosts) : hosts;
+    });
   }
 
   // Reads ~/.ssh/config to discover existing SSH hosts

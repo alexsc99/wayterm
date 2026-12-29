@@ -20,9 +20,11 @@ interface HostCommandRunnerProps {
 const subscribeToNothing = (): (() => void) => () => {};
 
 /** Outside of the component: a run keeps this function, and inside with it the run before, so that no output would ever be freed. */
-const executeWith = (withCredentials: WithCredentials, command: string, timeoutMs: number): ExecuteCommand => async (host, signal) => {
+const executeWith = (
+  withCredentials: WithCredentials, command: string, timeoutMs: number, isOneOfMany: boolean
+): ExecuteCommand => async (host, signal) => {
   if (!window.electronAPI) throw new Error('Befehle auf Servern gibt es nur in der App.');
-  return executeOnHost(window.electronAPI, withCredentials, host, { command, timeoutMs }, signal);
+  return executeOnHost(window.electronAPI, withCredentials, host, { command, timeoutMs, isOneOfMany }, signal);
 };
 
 /** Runs one command on several servers and shows the result of each. */
@@ -81,11 +83,11 @@ export const HostCommandRunner: React.FC<HostCommandRunnerProps> = ({ hosts, isA
   const start = () => {
     // The state of the run itself, because a second click may come before the next rendering.
     if (run?.state.isRunning || chosen.length === 0) return;
-    setCurrent({ run: new HostCommandRun(chosen, executeWith(withCredentials, command, timeoutMs)), command });
+    setCurrent({ run: new HostCommandRun(chosen, executeWith(withCredentials, command, timeoutMs, chosen.length > 1)), command });
   };
 
   const retry = () => {
-    if (current) current.run.retryFailed(hosts, executeWith(withCredentials, current.command, timeoutMs));
+    if (current) current.run.retryFailed(hosts, executeWith(withCredentials, current.command, timeoutMs, failed.length > 1));
   };
 
   const actions = {

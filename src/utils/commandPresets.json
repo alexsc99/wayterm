@@ -1,0 +1,16 @@
+[
+  {"id": "preset_overview", "title": "Kurzüberblick", "command": "uptime; free -h 2>/dev/null; df -h /"},
+  {"id": "preset_system", "title": "Betriebssystem und Kernel", "command": "sh -c '. /etc/os-release && echo \"$PRETTY_NAME\"; uname -sr'"},
+  {"id": "preset_updates", "title": "Verfügbare Updates", "command": "sh -c 'if command -v apt >/dev/null; then apt list --upgradable 2>/dev/null; elif command -v dnf >/dev/null; then dnf -q check-update; elif command -v zypper >/dev/null; then zypper -q list-updates; elif command -v pacman >/dev/null; then pacman -Qu; elif command -v apk >/dev/null; then apk version -l \"<\"; else echo \"Keine bekannte Paketverwaltung gefunden.\"; fi; true'"},
+  {"id": "preset_reboot", "title": "Neustart nötig?", "command": "sh -c 'if [ -f /var/run/reboot-required ]; then echo \"Neustart nötig\"; cat /var/run/reboot-required.pkgs 2>/dev/null; elif command -v needs-restarting >/dev/null; then needs-restarting -r; elif command -v apt >/dev/null; then echo \"Kein Neustart nötig\"; else echo \"Dieses System gibt dazu keine Auskunft.\"; fi; true'"},
+  {"id": "preset_failed-services", "title": "Fehlgeschlagene Dienste", "command": "systemctl --failed --no-pager"},
+  {"id": "preset_log-errors", "title": "Fehler im Log (24 Stunden)", "command": "journalctl -p err --since=-24h --no-pager -n 30"},
+  {"id": "preset_top-cpu", "title": "Prozesse mit der meisten CPU", "command": "ps aux --sort=-%cpu | head -n 11"},
+  {"id": "preset_top-memory", "title": "Prozesse mit dem meisten RAM", "command": "ps aux --sort=-%mem | head -n 11"},
+  {"id": "preset_large-folders", "title": "Größte Ordner in /var", "command": "du -xh --max-depth=1 /var 2>/dev/null | sort -rh | head -n 10"},
+  {"id": "preset_addresses", "title": "IP-Adressen", "command": "ip -br addr"},
+  {"id": "preset_logins", "title": "Wer ist und war angemeldet?", "command": "who; last -n 10 2>/dev/null || true"},
+  {"id": "preset_failed-logins", "title": "Abgelehnte SSH-Anmeldungen (24 Stunden)", "command": "journalctl -u ssh -u sshd --since=-24h --no-pager | grep -E \"Failed|Invalid user\" | tail -n 20"},
+  {"id": "preset_containers", "title": "Alle Docker-Container", "command": "docker ps -a --format \"table {{.Names}}\\t{{.Status}}\\t{{.Image}}\""},
+  {"id": "preset_docker-space", "title": "Speicherplatz von Docker", "command": "docker system df"}
+]

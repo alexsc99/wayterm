@@ -28,6 +28,22 @@ describe('a host that was edited after it was chosen', () => {
     expect(savedVersion(entered, [{ ...web, id: 'mail' }])).toBe(entered);
   });
 
+  it('has the data of its login, whatever that had when it was chosen', () => {
+    const chosen = { ...web, loginId: 'admin', password: 'alt', jumpSecrets: entered.jumpSecrets };
+    const saved = { ...web, loginId: 'admin', password: 'neu', label: 'Web 1' };
+    expect(savedVersion(chosen, [saved])).toEqual({ ...saved, jumpSecrets: entered.jumpSecrets });
+  });
+
+  it('keeps a password that was typed for this server alone, although it uses a login', () => {
+    const saved = { ...web, loginId: 'admin', password: 'gemeinsam', label: 'Web 1' };
+    const { loginId, ...rest } = savedVersion(entered, [saved]);
+    expect([loginId, rest]).toEqual([undefined, { ...entered, label: 'Web 1' }]);
+    // Saved to the login since, so it is that of the login.
+    expect(savedVersion(entered, [{ ...saved, password: 'getippt' }]).loginId).toBe('admin');
+    // Nothing was typed.
+    expect(savedVersion(web, [saved])).toEqual({ ...saved, jumpSecrets: undefined });
+  });
+
   it('is the same one no matter how it is written', () => {
     expect(hasSameLogin(web, { ...web, hostname: ' WEB.test', keyPath: '', proxyCommand: undefined, group: 'Neu' })).toBe(true);
     expect(hasSameLogin(web, { ...web, id: 'mail' })).toBe(false);

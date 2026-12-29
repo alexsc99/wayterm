@@ -2,11 +2,12 @@ import React, { useEffect, useId, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { AlertCircle, CheckCircle2, Info, Loader2, Search, Upload, X } from 'lucide-react';
 import type { WithCredentials } from '../hooks/useLoginDialogs';
-import type { SSHHost, SSHKeyFile } from '../types';
+import type { SavedLogin, SSHHost, SSHKeyFile } from '../types';
 import { splitServerText } from '../utils/credentials';
 import { filterHosts } from '../utils/hostFilter';
 import { groupHosts, hostName } from '../utils/hostGroups';
-import { hostWithKey, messageOf, testKeyLogin, usesKey, type LoginCheck } from '../utils/keyDeployment';
+import { hostWithKey, keyTestHost, messageOf, testKeyLogin, usesKey, type LoginCheck } from '../utils/keyDeployment';
+import { findLogin } from '../utils/logins';
 import { HostName } from './commands/HostName';
 import { handleModalKeys, useModalFocus } from './hosts/modalFocus';
 import { LoginDialogError, ServerText } from './LoginDialogFrame';
@@ -15,6 +16,7 @@ import { SYSTEM_WORDS } from '../utils/platform';
 interface DeployKeyModalProps {
   sshKey: SSHKeyFile;
   hosts: SSHHost[];
+  logins: SavedLogin[];
   withCredentials: WithCredentials;
   onSaveHost: (host: SSHHost) => Promise<boolean>;
   onClose: () => void;
@@ -184,13 +186,14 @@ const CheckStep: React.FC<{ check: LoginCheck }> = ({ check }) => {
 };
 
 /** Puts a public key on a server, tries it out and offers to use it for the host from now on. */
-export const DeployKeyModal: React.FC<DeployKeyModalProps> = ({ sshKey, hosts, withCredentials, onSaveHost, onClose, onLateResult }) => {
+export const DeployKeyModal: React.FC<DeployKeyModalProps> = ({ sshKey, hosts, logins, withCredentials, onSaveHost, onClose, onLateResult }) => {
   const titleId = useId();
   const wrapperRef = useModalFocus(true);
   const [query, setQuery] = useState('');
   const [selectedId, setSelectedId] = useState<string>();
   const [progress, setProgress] = useState<Progress>({ step: 'choose' });
   const [saving, setSaving] = useState<'idle' | 'running' | 'saved' | 'failed'>('idle');
+  const [savesPassphrase, setSavesPassphrase] = useState(true);
   /** Aborted when the dialog is closed. */
   const [controller] = useState(() => new AbortController());
   const [runId] = useState(() => `key_${crypto.randomUUID()}`);
@@ -218,7 +221,9 @@ export const DeployKeyModal: React.FC<DeployKeyModalProps> = ({ sshKey, hosts, w
     const api = window.electronAPI;
     if (!api) return;
     setProgress({ step: 'testing', account, wasThere });
-    const result = await testKeyLogin(account, sshKey.path, { withCredentials, testLogin: (current) => api.testLogin(current, runId), signal });
+    // After a typed password the account has no login any more, but the saved host still has.
+    const loginId = hosts.find(({ id }) => id === account.id)?.loginId;
+    const result = await testKeyLogin({ ...account, loginId }, sshKey.path, { withCredentials, testLogin: (current) => api.testLogin(current, runId), signal });
     if (!signal.aborted) setProgress({ step: 'done', account, wasThere, ...result });
   };
 
@@ -264,11 +269,19 @@ export const DeployKeyModal: React.FC<DeployKeyModalProps> = ({ sshKey, hosts, w
 
   const isUsable = step === 'done' && (progress.check.state === 'works' || progress.check.state === 'needsPassword');
   const isOffered = isUsable && host !== undefined && !usesKey(host, sshKey.path);
+  /** The host leaves it, because only its own server has got the key. */
+  const formerLogin = host && findLogin(logins, host);
+
+  const typedPassphrase = step === 'done' ? progress.passphrase : undefined;
+  /** The question for it could not offer to save it, because the host still has another key or a login. */
+  const isPassphraseNew = isOffered && !!typedPassphrase && keyTestHost(host, sshKey.path).id !== host.id &&
+    hostWithKey(host, sshKey.path, typedPassphrase).passphrase !== typedPassphrase;
 
   const saveHost = async () => {
     if (step !== 'done' || !host) return;
     setSaving('running');
-    const isSaved = await onSaveHost(hostWithKey(host, sshKey.path, progress.passphrase));
+    const updated = hostWithKey(host, sshKey.path, typedPassphrase);
+    const isSaved = await onSaveHost(isPassphraseNew && savesPassphrase ? { ...updated, passphrase: typedPassphrase } : updated);
     if (!signal.aborted) setSaving(isSaved ? 'saved' : 'failed');
   };
 
@@ -322,7 +335,7 @@ export const DeployKeyModal: React.FC<DeployKeyModalProps> = ({ sshKey, hosts, w
           {step === 'choose' ? (
             <>
               <p className="text-xs text-zinc-400 leading-relaxed">
-                Wayterm trägt den öffentlichen Schlüssel auf dem Server in ~/.ssh/authorized_keys ein. Der private Schlüssel bleibt auf
+                Wayterm trägt den öffentlichen Schlüssel auf dem Server in ~/.ssh/authorized_keys ein. Der private Schlüssel bleibt auf{' '}
                 {SYSTEM_WORDS.thisComputer}.
               </p>
               {progress.error && <Failure error={progress.error} />}
@@ -359,11 +372,25 @@ export const DeployKeyModal: React.FC<DeployKeyModalProps> = ({ sshKey, hosts, w
                   )}
                 </ul>
               </div>
-              {isOffered && host?.password && (
+              {isOffered && (formerLogin || host?.password) && (
                 <p className="flex items-start gap-2 text-xs text-zinc-400 leading-relaxed">
                   <Info className="w-4 h-4 shrink-0 text-blue-400" />
-                  Das gespeicherte Passwort bleibt erhalten, zum Beispiel für „Passwort senden“.
+                  <span>
+                    {formerLogin && `Der Host verlässt dafür die Zugangsdaten „${formerLogin.name}“, andere Hosts behalten sie. `}
+                    {host?.password && 'Das gespeicherte Passwort bleibt bei ihm erhalten, zum Beispiel für „Passwort senden“.'}
+                  </span>
                 </p>
+              )}
+              {isPassphraseNew && (
+                <label className="flex items-center gap-2 text-xs text-zinc-300 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={savesPassphrase}
+                    onChange={(event) => setSavesPassphrase(event.target.checked)}
+                    className="accent-blue-500"
+                  />
+                  Passphrase des Schlüssels im Host speichern
+                </label>
               )}
               {isOffered && saving === 'failed' && (
                 <LoginDialogError>Der Host konnte nicht gespeichert werden. Versuche es noch einmal.</LoginDialogError>

@@ -1,11 +1,13 @@
 import React, { useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import { ChevronDown, ChevronRight, FolderInput, FolderPlus, FolderX, ListChecks, MoreHorizontal, Pencil, Terminal, X } from 'lucide-react';
-import type { SSHHost, SSHKeyFile, TunnelState } from '../../types';
+import { ChevronDown, ChevronRight, FolderInput, FolderPlus, FolderX, IdCard, ListChecks, MoreHorizontal, Pencil, Terminal, X } from 'lucide-react';
+import type { SavedLogin, SSHHost, SSHKeyFile, TunnelState } from '../../types';
 import { useAnchoredMenu } from '../../hooks/useAnchoredMenu';
 import { HostChanges, type HostChange } from '../../utils/hostChanges';
 import { extendTo, NO_SELECTION, toggleSelected } from '../../utils/fileSelection';
 import { moveGroup, moveHosts, patchHost } from '../../utils/hostEdit';
 import { forgetMissingGroups, groupHosts, hostName, type HostGroup, type HostView } from '../../utils/hostGroups';
+import { assignLogin, findLogin, keyName } from '../../utils/logins';
+import { AssignLoginDialog } from './AssignLoginDialog';
 import { DissolveGroupDialog, NewGroupDialog, OpenHostsDialog, RenameGroupDialog } from './GroupDialogs';
 import { HostCard, type SelectMode } from './HostCard';
 import { isSameTarget, startHostDrag, type DropProps, type DropTarget } from './hostDrag';
@@ -23,8 +25,7 @@ type OpenMenu =
 
 type OpenDialog =
   | { kind: 'rename' | 'dissolve'; name: string }
-  | { kind: 'newGroup'; hosts: SSHHost[] }
-  | { kind: 'openHosts'; hosts: SSHHost[] };
+  | { kind: 'newGroup' | 'openHosts' | 'assignLogin'; hosts: SSHHost[] };
 
 const EmptyHint: React.FC<{ children: React.ReactNode }> = ({ children }) => (
   <p className="px-4 py-6 rounded-xl border border-dashed border-zinc-800 text-center text-xs text-zinc-500">{children}</p>
@@ -45,6 +46,12 @@ interface HostListProps {
   /** A search or filter is active. Its hits are shown even in collapsed groups. */
   isFiltered: boolean;
   keys: SSHKeyFile[];
+  /** Saved logins that hosts can share, sorted. */
+  logins: SavedLogin[];
+  /** Why they could not be read. */
+  loginsProblem: string | null;
+  /** Opens the dialog that manages them, for a new one with its form. */
+  onOpenLogins: (isNew: boolean) => void;
   tunnels: TunnelState[];
   onEdit: (host: SSHHost) => void;
   onDeleteHost: (id: string) => void;
@@ -68,6 +75,9 @@ export const HostList: React.FC<HostListProps> = ({
   noMatches,
   isFiltered,
   keys,
+  logins,
+  loginsProblem,
+  onOpenLogins,
   tunnels,
   onEdit,
   onDeleteHost,
@@ -220,13 +230,19 @@ export const HostList: React.FC<HostListProps> = ({
     return removeFolder(name);
   };
 
+  /** Without a login they keep a copy of what they have as data of their own. */
+  const giveLogin = async (targets: SSHHost[], login: SavedLogin | undefined): Promise<boolean> => {
+    const isSaved = await changeHosts((all) => assignLogin(all, targets.map(({ id }) => id), login?.id));
+    if (!isSaved) return false;
+    const [who, isOne] = targets.length === 1 ? [`„${hostName(targets[0])}“`, true] : [`${targets.length} Hosts`, false];
+    setAnnouncement(login ? `${who} ${isOne ? 'benutzt' : 'benutzen'} jetzt die Zugangsdaten „${login.name}“.` : `${who} ${isOne ? 'hat' : 'haben'} jetzt eigene Daten.`);
+    return true;
+  };
+
   const connectHosts = (targets: SSHHost[]) => {
     if (targets.length > MAX_OPENED_AT_ONCE) setDialog({ kind: 'openHosts', hosts: targets });
     else onConnectHosts(targets);
   };
-
-  const keyNameOf = ({ keyPath }: SSHHost): string =>
-    keys.find(({ path }) => path === keyPath)?.name ?? (keyPath ? keyPath.split(/[\\/]/).pop() ?? keyPath : 'SSH-Key');
 
   const select = (id: string, mode: SelectMode) => {
     const order = shownHosts.map((host) => host.id);
@@ -282,7 +298,8 @@ export const HostList: React.FC<HostListProps> = ({
           key={host.id}
           host={host}
           jumpHost={host.jumpHostId ? hostsById.get(host.jumpHostId) : undefined}
-          keyName={keyNameOf(host)}
+          keyName={keyName(host.keyPath, keys)}
+          loginName={findLogin(logins, host)?.name}
           hasTunnel={tunnelHostIds.has(host.id)}
           isSelected={selection.selected.has(host.id)}
           isSelecting={isSelecting}
@@ -364,7 +381,7 @@ export const HostList: React.FC<HostListProps> = ({
       if (!areAllIn(group)) void moveTo(ids, group || undefined);
     };
     return (
-      <HostListMenu menuRef={menuRef} position={menuPosition} label={`Ordner von ${what}`} onClose={closeMenu}>
+      <HostListMenu menuRef={menuRef} position={menuPosition} label={`Ordner und Zugangsdaten von ${what}`} onClose={closeMenu}>
         <div className="px-3 pt-1 pb-1.5 text-zinc-500">
           {targets.length === 1 ? 'In Ordner verschieben' : `${what} in Ordner verschieben`}
         </div>
@@ -381,6 +398,15 @@ export const HostList: React.FC<HostListProps> = ({
           }}
         />
         <HostListMenuItem label="Kein Ordner" isChecked={areAllIn('')} onClick={() => choose('')} />
+        <div className="my-1 border-t border-zinc-800" />
+        <HostListMenuItem
+          icon={IdCard}
+          label="Zugangsdaten zuweisen …"
+          onClick={() => {
+            closeMenu();
+            setDialog({ kind: 'assignLogin', hosts: targets });
+          }}
+        />
       </HostListMenu>
     );
   };
@@ -482,7 +508,8 @@ export const HostList: React.FC<HostListProps> = ({
             <div
               role="toolbar"
               aria-label="Auswahl"
-              className="sticky bottom-4 z-10 mx-auto w-fit max-w-full flex items-center gap-1 pl-4 pr-1.5 py-1.5 rounded-xl border border-zinc-700 bg-zinc-900 shadow-2xl text-xs"
+              data-selection-bar
+              className="sticky bottom-4 z-10 mx-auto w-fit max-w-full flex flex-wrap items-center gap-1 pl-4 pr-1.5 py-1.5 rounded-xl border border-zinc-700 bg-zinc-900 shadow-2xl text-xs"
             >
               <span role="status" className="mr-2 font-medium text-zinc-200">{selectedHosts.length} ausgewählt</span>
               <button
@@ -494,6 +521,15 @@ export const HostList: React.FC<HostListProps> = ({
               >
                 <FolderInput className="w-3.5 h-3.5" />
                 In Ordner verschieben
+              </button>
+              <button
+                type="button"
+                aria-haspopup="dialog"
+                onClick={() => setDialog({ kind: 'assignLogin', hosts: selectedHosts })}
+                className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-zinc-700 bg-zinc-800 hover:bg-zinc-700 text-zinc-200 font-medium transition-colors"
+              >
+                <IdCard className="w-3.5 h-3.5" />
+                Zugangsdaten zuweisen
               </button>
               <button
                 type="button"
@@ -526,6 +562,17 @@ export const HostList: React.FC<HostListProps> = ({
           hosts={dialog.hosts}
           groups={folders}
           onCreate={(name) => createFolder(name, dialog.hosts)}
+          onClose={closeDialog}
+        />
+      )}
+      {dialog?.kind === 'assignLogin' && (
+        <AssignLoginDialog
+          hosts={dialog.hosts}
+          logins={logins}
+          keys={keys}
+          problem={loginsProblem}
+          onAssign={(login) => giveLogin(dialog.hosts, login)}
+          onOpenLogins={() => onOpenLogins(!loginsProblem)}
           onClose={closeDialog}
         />
       )}

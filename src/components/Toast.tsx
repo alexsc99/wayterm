@@ -90,7 +90,8 @@ export const ToastContainer: React.FC<ToastContainerProps> = ({ toasts, onDismis
   if (toasts.length === 0) return null;
 
   return (
-    <div className="fixed bottom-8 right-6 z-50 flex flex-col gap-2 max-w-sm w-full pointer-events-none">
+    // Above the bar for selected hosts, whose buttons they would cover.
+    <div className="fixed bottom-8 right-6 [body:has([data-selection-bar])_&]:bottom-24 z-50 flex flex-col gap-2 max-w-sm w-full pointer-events-none">
       {toasts.map((toast) => (
         <ToastCard key={toast.id} toast={toast} onDismiss={onDismiss} />
       ))}

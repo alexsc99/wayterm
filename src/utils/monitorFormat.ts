@@ -21,6 +21,10 @@ export const loadLevel = (percent: number | null): LoadLevel => levelOf(percent,
 export const diskPercent = ({ usedBytes, availableBytes }: Pick<ServerDisk, 'usedBytes' | 'availableBytes'>): number =>
   (usedBytes + availableBytes > 0 ? (100 * usedBytes) / (usedBytes + availableBytes) : 0);
 
+/** The disk that needs attention first; the one with the system if several are equally full. */
+export const fullestDisk = (disks: readonly ServerDisk[]): ServerDisk | undefined =>
+  [...disks].sort((a, b) => diskPercent(b) - diskPercent(a) || Number(b.mount === '/') - Number(a.mount === '/'))[0];
+
 export const diskLevel = (percent: number): LoadLevel => levelOf(percent, 80, 90);
 
 const UNITS = ['KB', 'MB', 'GB', 'TB', 'PB'];

@@ -1,9 +1,10 @@
 import { AnyAuthMethod, Client, Prompt } from 'ssh2';
 import { LoginQuestion, SSHHost } from '../../src/types';
-import { LOGIN_REJECTED, LOGIN_REQUIRED, PASSWORD_MISSING, withServerText } from '../../src/utils/credentials';
+import { isLoginRejected, LOGIN_REJECTED, LOGIN_REQUIRED, PASSWORD_MISSING, withServerText } from '../../src/utils/credentials';
 import { asksForPassword } from '../../src/utils/passwordPrompt';
 import { LoginKeys } from './keyLogin';
 import { describeQuestion, MAX_TEXT_LENGTH, plain } from './serverText';
+import type { ReportVerdict } from './SharedPasswords';
 
 /** The user may mistype this often per factor, as in OpenSSH. */
 const MAX_ROUNDS = 3;
@@ -47,6 +48,10 @@ interface LoginOptions {
   /** How the last login went. */
   formerOutcome?: LoginOutcome;
   automatic: boolean;
+  /** Resolves when the server may have the stored password, which others may get as well, or fails with a `veto`. */
+  waitForTurn?: () => Promise<ReportVerdict | undefined>;
+  /** Why it may not have it. A key may do instead. */
+  veto?: () => Error | undefined;
   timing: typeof LOGIN_TIMING;
   fail: (error: Error) => void;
 }
@@ -87,6 +92,16 @@ export class SshLogin {
   private round: Round | null = null;
   /** The stored one, so it may be to blame for a refusal. */
   private isPasswordSent = false;
+  /** What this server thinks of the stored password. `open`: it has got it and has not answered yet. */
+  private passwordVerdict: 'unsent' | 'open' | 'unknown' | 'accepted' | 'refused' = 'unsent';
+  /** The last one that the others have been told. */
+  private reportedVerdict?: SshLogin['passwordVerdict'];
+  private isWaitingForTurn = false;
+  private veto?: Error;
+  /** The server has asked for something else than the password, or has said that it waits for the user. */
+  private hasInvolvedUser = false;
+  /** Tells the other servers with the same password. */
+  private report?: ReportVerdict;
   /** Texts that came without a question, for the next one. */
   private pendingText = '';
   /** The last words of the server that the user has not seen: why it does not let them in. */
@@ -155,10 +170,14 @@ export class SshLogin {
     }).catch(this.options.fail);
   }
 
-  /** The login has succeeded or failed. */
-  end(): void {
+  /** Without `error` the login has succeeded. */
+  end(error?: Error): void {
     this.isOver = true;
     this.stopWaiting();
+    if (!error && this.isPasswordAttempt()) this.passwordVerdict = 'accepted';
+    // Some servers hang up after a wrong password and say so. Otherwise they may just be booting, or out of reach.
+    if (error && this.passwordVerdict === 'open' && isLoginRejected(error.message) && this.isAboutPassword()) this.passwordVerdict = 'refused';
+    this.reportPassword();
   }
 
   /** Error for a server that has hung up, perhaps with a last word. */
@@ -176,6 +195,7 @@ export class SshLogin {
   /** Error for a server that lets nobody in with what we have. */
   private refusal(text = this.lastText): Error {
     const { automatic, host } = this.options;
+    if (this.veto && this.passwordVerdict === 'unsent') return this.veto;
     if (this.isKeyAccepted && !host.password && this.offered?.includes('password')) return new Error(PASSWORD_MISSING);
     if (this.outcome === 'user') {
       // Every further attempt would send another message to their phone.
@@ -186,14 +206,74 @@ export class SshLogin {
     return new Error(withServerText(LOGIN_REJECTED, text));
   }
 
+  /**
+   * Before the server gets the stored password for the first time, or begins to ask questions, which it may be the answer to:
+   * an attempt that is under way cannot be given up without costing one. False if there is a veto.
+   */
+  private async takeTurn(): Promise<boolean> {
+    this.veto = this.options.veto?.();
+    if (this.veto) return false;
+    if (!this.options.host.password || this.passwordVerdict !== 'unsent') return true;
+    this.isWaitingForTurn = true;
+    try {
+      this.report = await this.options.waitForTurn?.();
+    } catch (error) {
+      this.veto = error as Error;
+      return false;
+    } finally {
+      this.isWaitingForTurn = false;
+    }
+    if (this.isOver) this.report?.(undefined);
+    else this.passwordVerdict = 'open';
+    return true;
+  }
+
+  /** Each verdict once: by the end of the login it may be old, because the user has taken their time for a code. */
+  private reportPassword(): void {
+    const { passwordVerdict: verdict } = this;
+    if (verdict === this.reportedVerdict) return;
+    this.reportedVerdict = verdict;
+    this.report?.(verdict === 'accepted' || verdict === 'refused' ? verdict === 'accepted' : undefined);
+  }
+
+  /** Whether a refusal is one of the password: not if it may be for a code, or for a login that was not confirmed on the phone. */
+  private isAboutPassword(): boolean {
+    return !this.hasInvolvedUser && !(this.outcome === 'user' && this.options.formerOutcome === 'user');
+  }
+
+  /** The server wants something else as well. Whether the password was right only shows after that, if at all. */
+  private involveUser(): void {
+    this.outcome = 'user';
+    this.hasInvolvedUser = true;
+    if (this.passwordVerdict === 'open' || this.passwordVerdict === 'refused') this.passwordVerdict = 'unknown';
+    // The other servers should not wait for the user.
+    this.reportPassword();
+  }
+
+  /** Whether the last attempt was made with the stored password. */
+  private isPasswordAttempt(): boolean {
+    if (this.current === 'password') return !!this.options.host.password;
+    return this.current === 'keyboard-interactive' && this.round?.isPasswordUsed === true;
+  }
+
   private async nextAttempt(): Promise<AnyAuthMethod> {
     const { username, onlyOwnKey } = this.options.host;
     // Asking for the methods first is an attempt as well, which some servers accept, e.g. for an account without a password.
     const offered = this.offered ?? (onlyOwnKey ? ['publickey'] : null);
     if (!offered) return { type: 'none', username };
     for (const { method, next } of this.steps) {
-      const attempt = offered.includes(method) ? await next() : undefined;
-      if (attempt) return attempt;
+      if (!offered.includes(method) || (method !== 'publickey' && !(await this.takeTurn()))) continue;
+      const attempt = await next();
+      if (!attempt) continue;
+      // It does not get the password again so soon, and a key may have to wait for the user.
+      if (method === 'publickey') this.reportPassword();
+      return attempt;
+    }
+    // It may have taken long to find out that there is no key, and the veto is gone by now.
+    if (this.veto && this.passwordVerdict === 'unsent' && !this.options.veto?.()) {
+      // Only once: the server may not offer the password any more.
+      this.veto = undefined;
+      return this.nextAttempt();
     }
     throw this.refusal();
   }
@@ -260,8 +340,8 @@ export class SshLogin {
     const { refused } = round;
     round.refused = undefined;
     this.lastText = '';
-    this.outcome = 'user';
     this.isAsking = true;
+    this.involveUser();
     const typed = await this.options.user.ask({ ...question, refused });
     this.isAsking = false;
     this.hasTyped = round.isTyped = true;
@@ -271,6 +351,16 @@ export class SshLogin {
   private onRefused(methods: string[], partial: boolean): void {
     this.stopWaiting();
     this.offered = methods;
+    if (this.isPasswordAttempt() && this.passwordVerdict !== 'accepted') {
+      if (partial) {
+        this.passwordVerdict = 'accepted';
+        this.reportPassword();
+      } else if (this.isAboutPassword()) {
+        // Not reported yet: it may take the same as the answer to a question.
+        this.passwordVerdict = 'refused';
+        this.report?.('again');
+      }
+    }
     if (!partial) return;
     if (this.current === 'publickey' || this.current === 'agent') this.isKeyAccepted = true;
     this.rounds = 0;
@@ -319,14 +409,14 @@ export class SshLogin {
    */
   private withoutAnswer(message: string): Error {
     const { automatic, formerOutcome } = this.options;
-    const isForUser = automatic && this.current !== 'none' && formerOutcome !== 'plain';
+    const isForUser = automatic && this.current !== 'none' && !this.isWaitingForTurn && formerOutcome !== 'plain';
     return isForUser ? new Error(LOGIN_REQUIRED) : new NoAnswer(message);
   }
 
   /** Shows a text of the server unless it goes on within `delay`. */
   private showLater(text: string, delay: number): void {
     this.later('text', delay, () => {
-      this.outcome = 'user';
+      this.involveUser();
       this.lastText = '';
       this.options.user.inform(text);
     });

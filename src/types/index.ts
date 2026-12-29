@@ -24,6 +24,11 @@ export interface SSHHost {
   keyPath?: string;
   passphrase?: string;
   createdAt: number;
+  /**
+   * Id of the saved login this host uses. As long as that exists, username, authType, password, keyPath and passphrase
+   * are those of the login, whatever is saved here. A copy with a typed secret has none: its data is not that of the login.
+   */
+  loginId?: string;
   /** ID of another saved host used as ProxyJump (its credentials are used for the hop). */
   jumpHostId?: string;
   /** Command whose input and output replace the TCP connection, like in ~/.ssh/config; not together with jumpHostId. */
@@ -47,6 +52,59 @@ export interface SSHHost {
   startupCommand?: string;
   /** For the test of a key: nothing may take its place, neither the agent nor a question. Never stored. */
   onlyOwnKey?: boolean;
+}
+
+/** Login data that several hosts share. Its secret stays in the main process: the password or, for a key, the passphrase. */
+export interface SavedLogin {
+  id: string;
+  name: string;
+  username: string;
+  authType: 'password' | 'key';
+  keyPath?: string;
+  hasSecret: boolean;
+  /** There is a secret, but it cannot be decrypted, e.g. because the file comes from another computer. */
+  isUnreadable?: boolean;
+  /** Chosen for new hosts. One login at most. */
+  isDefault?: boolean;
+  createdAt: number;
+}
+
+/** A new login, or an existing one with its new values. */
+export interface LoginEdit extends Pick<SavedLogin, 'name' | 'username' | 'authType' | 'keyPath' | 'isDefault'> {
+  /** Missing for a new one. */
+  id?: string;
+  /** Missing: stays as it is. Empty: gets deleted. */
+  secret?: string;
+}
+
+/** A secret that has worked, for the login it was asked for. It is only saved if that is still for the same account or key. */
+export interface LoginSecret extends Pick<SavedLogin, 'id' | 'username' | 'authType' | 'keyPath'> {
+  secret: string;
+}
+
+/** What is known about the passwords and passphrases of a host. */
+export interface LoginProof {
+  /** Grows with every login that works with them. */
+  count: number;
+  /** A connection that was made with them is open, so what comes next may do without a login. */
+  isConnected: boolean;
+}
+
+/** What a change of the logins leads to. The hosts are all of them, with the data of their logins. */
+export interface LoginChange {
+  logins: SavedLogin[];
+  hosts: SSHHost[];
+}
+
+/** What a host would lose if it got a login. */
+export interface AssignmentLoss {
+  hostId: string;
+  /** Another password or passphrase than the login has. */
+  losesSecret: boolean;
+  /** Its key file, if the login has another one or none. */
+  keyPath?: string;
+  /** The user of the host, if it is another one. */
+  username?: string;
 }
 
 export interface JumpSecrets extends Pick<SSHHost, 'password' | 'passphrase'> {
@@ -142,6 +200,8 @@ export interface SSHConnectOptions {
   automatic?: boolean;
   /** `neededUser` of the former connection of this tab. */
   neededUserBefore?: boolean;
+  /** One of several tabs that were opened together: they do not all send a password they share before one server has accepted it. */
+  isOneOfMany?: boolean;
 }
 
 export interface SSHConnectResult {

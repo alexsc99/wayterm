@@ -1,7 +1,7 @@
 import React, { useEffect, useId, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { AlertCircle, X, type LucideIcon } from 'lucide-react';
-import { handleModalKeys, useModalFocus } from './modalFocus';
+import { handleModalKeys, ignoreSecondClick, useModalFocus } from './modalFocus';
 
 interface HostDialogProps {
   icon: LucideIcon;
@@ -10,7 +10,10 @@ interface HostDialogProps {
   isSubmitDisabled?: boolean;
   /** The dialog has no field of its own, so that Return confirms at once. */
   isQuestion?: boolean;
-  /** Something gets lost: the focus starts at „Abbrechen“, so that Return does not confirm by accident. */
+  /**
+   * Something gets lost: the focus starts at „Abbrechen“, and Return in a field only leads to the button, so that nobody
+   * confirms by accident.
+   */
   isDangerous?: boolean;
   /** False if nothing was saved: the dialog stays open then. */
   onSubmit: () => Promise<boolean>;
@@ -35,6 +38,7 @@ export const HostDialog: React.FC<HostDialogProps> = ({
   const [isSaving, setIsSaving] = useState(false);
   const [hasFailed, setHasFailed] = useState(false);
   const savingRef = useRef(false);
+  const submitRef = useRef<HTMLButtonElement>(null);
   const isOpenRef = useRef(false);
 
   useEffect(() => {
@@ -66,6 +70,7 @@ export const HostDialog: React.FC<HostDialogProps> = ({
       aria-labelledby={titleId}
       tabIndex={-1}
       className="fixed inset-0 bg-black/60 backdrop-blur-sm flex items-center justify-center z-50 p-4 outline-none"
+      onClickCapture={ignoreSecondClick}
       onKeyDown={(event) => handleModalKeys(event, onClose)}
     >
       <form
@@ -73,7 +78,8 @@ export const HostDialog: React.FC<HostDialogProps> = ({
         className="bg-zinc-900 border border-zinc-700 rounded-2xl w-full max-w-md max-h-full flex flex-col shadow-2xl overflow-hidden"
         onSubmit={(event) => {
           event.preventDefault();
-          void submit();
+          if (isDangerous && document.activeElement !== submitRef.current) submitRef.current?.focus();
+          else void submit();
         }}
       >
         <div className="shrink-0 px-5 py-4 border-b border-zinc-800 flex items-center justify-between gap-2">
@@ -109,6 +115,7 @@ export const HostDialog: React.FC<HostDialogProps> = ({
             Abbrechen
           </button>
           <button
+            ref={submitRef}
             type="submit"
             disabled={isSubmitDisabled}
             data-initial-focus={isQuestion ? '' : undefined}

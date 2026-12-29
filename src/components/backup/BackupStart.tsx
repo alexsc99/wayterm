@@ -5,13 +5,15 @@ import { PasswordField } from './PasswordField';
 
 interface BackupStartProps {
   hostCount: number;
+  /** Logins that several hosts share are saved as well. */
+  hasLogins: boolean;
   /** Without a password the secrets of the hosts are left out. */
   onExport: (password: string | undefined) => void;
   onChooseFile: () => void;
 }
 
 /** First page of the dialog: save to a file, or choose one to import. */
-export const BackupStart: React.FC<BackupStartProps> = ({ hostCount, onExport, onChooseFile }) => {
+export const BackupStart: React.FC<BackupStartProps> = ({ hostCount, hasLogins, onExport, onChooseFile }) => {
   const exportHeadingId = useId();
   const importHeadingId = useId();
   const problemId = useId();
@@ -33,7 +35,7 @@ export const BackupStart: React.FC<BackupStartProps> = ({ hostCount, onExport, o
       >
         <h4 id={exportHeadingId} className="text-xs font-semibold text-zinc-100">Sichern</h4>
         <p className="text-xs text-zinc-400 leading-relaxed">
-          Speichert {countHosts(hostCount)} und deine Einstellungen in einer Datei: Snippets, Tab-Gruppen, Hervorhebungsregeln,
+          Speichert {countHosts(hostCount)}{hasLogins ? ', deine Zugangsdaten' : ''} und deine Einstellungen in einer Datei: Snippets, Tab-Gruppen, Hervorhebungsregeln,
           Terminal und Erscheinungsbild. Adressen, Benutzernamen und Befehle stehen lesbar darin.
         </p>
         <label className="flex items-start gap-2 cursor-pointer select-none">
@@ -44,7 +46,7 @@ export const BackupStart: React.FC<BackupStartProps> = ({ hostCount, onExport, o
             className="mt-0.5 accent-blue-500"
           />
           <span>
-            <span className="block text-xs font-medium text-zinc-300">Passwörter der Hosts mitsichern</span>
+            <span className="block text-xs font-medium text-zinc-300">Passwörter mitsichern</span>
             <span className="block text-[11px] text-zinc-500">
               Verschlüsselt mit einem eigenen Passwort. Sonst fehlen Passwörter und Passphrasen in der Datei, und Wayterm fragt nach
               einem Import beim Verbinden danach.

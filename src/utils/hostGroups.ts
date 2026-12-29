@@ -30,6 +30,8 @@ export const hostName = ({ label, hostname }: Pick<SSHHost, 'label' | 'hostname'
 
 const collator = new Intl.Collator('de', { numeric: true, sensitivity: 'base' });
 
+export const compareNames = (a: string, b: string): number => collator.compare(a, b);
+
 /** Favourites first, then by name (`web2` before `web10`). */
 export const compareHosts = (a: SSHHost, b: SSHHost): number =>
   Number(b.favorite === true) - Number(a.favorite === true) || collator.compare(hostName(a), hostName(b));

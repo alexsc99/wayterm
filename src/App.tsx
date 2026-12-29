@@ -1,8 +1,9 @@
-import React, { useState, useEffect, useRef, useCallback } from 'react';
+import React, { useState, useEffect, useRef, useCallback, useMemo } from 'react';
 import { flushSync } from 'react-dom';
 import { version as appVersion } from '../package.json';
-import { SSHConnectOptions, SSHHost, SSHKeyFile, SSHSession, SerialConfig, TerminalSessionType, TunnelState } from './types';
+import { LoginChange, LoginEdit, SavedLogin, SSHConnectOptions, SSHHost, SSHKeyFile, SSHSession, SerialConfig, TerminalSessionType, TunnelState } from './types';
 import { Navigation, ActiveTab } from './components/Navigation';
+import { DashboardPage } from './components/dashboard/DashboardPage';
 import { HostManager } from './components/HostManager';
 import { KeyManager } from './components/KeyManager';
 import { TerminalView, TerminalBridge, SessionConnectionState } from './components/TerminalView';
@@ -14,6 +15,7 @@ import { AppearanceModal } from './components/AppearanceModal';
 import { ToastContainer, ToastItem } from './components/Toast';
 import { TunnelIndicator } from './components/TunnelIndicator';
 import { BackupModal } from './components/BackupModal';
+import { LoginsDialog, type LoginsStart } from './components/hosts/LoginsDialog';
 import { SavedWorkspaceDialog } from './components/terminal/SavedWorkspaceDialog';
 import type { SavedWorkspaceRequest } from './components/terminal/SavedWorkspacesMenu';
 import type { ShowToast, Workspace } from './components/terminal/model';
@@ -23,9 +25,12 @@ import { ErrorBoundary } from './components/ErrorBoundary';
 import { Search, Activity, Wifi, Terminal, Cable, Laptop, PanelLeft, Palette } from 'lucide-react';
 import { loadTerminalSettings } from './utils/terminalSettings';
 import { getAppTheme } from './utils/appThemes';
-import { isAuthError, isHostKeyError, isLoginRequired } from './utils/credentials';
+import {
+  hostOfTab, hostToRetry, isAuthError, isHostKeyError, isLoginHeldBack, isLoginRejected, isLoginRequired, needsSharedLogin, withCurrentLogin,
+} from './utils/credentials';
 import { hostName } from './utils/hostGroups';
 import { quoteNames } from './utils/hostMarks';
+import { assignLogin } from './utils/logins';
 import {
   arrangeSessions,
   captureWorkspace,
@@ -118,14 +123,22 @@ interface ConnectJob {
 }
 
 export const App: React.FC = () => {
-  const [currentTab, setCurrentTab] = useState<ActiveTab>('hosts');
+  const [currentTab, setCurrentTab] = useState<ActiveTab>('dashboard');
+  /** False until it is clear whether the app starts with the tabs of the last run. The dashboard must not log in anywhere before that. */
+  const [hasStarted, setHasStarted] = useState(false);
   const [hosts, setHosts] = useState<SSHHost[]>([]);
+  /** Login data that several hosts share. */
+  const [logins, setLogins] = useState<SavedLogin[]>([]);
   const [keys, setKeys] = useState<SSHKeyFile[]>([]);
   const [sessions, setSessions] = useState<SSHSession[]>([]);
   const [activeSessionId, setActiveSessionId] = useState<string | null>(null);
   // Mirrors for listeners/timers registered once; handleCloseTerminal also prunes sessionsRef eagerly.
   const hostsRef = useRef(hosts);
   hostsRef.current = hosts;
+  /** Why they could not be read. Then there seem to be none. */
+  const [loginsProblem, setLoginsProblem] = useState<string | null>(null);
+  const loginsRef = useRef(logins);
+  loginsRef.current = logins;
   const sessionsRef = useRef(sessions);
   sessionsRef.current = sessions;
   const activeSessionIdRef = useRef(activeSessionId);
@@ -155,6 +168,8 @@ export const App: React.FC = () => {
   const { appearance, updateAppearance, terminalLook } = useAppearance();
   const [isAppearanceOpen, setIsAppearanceOpen] = useState(false);
   const [isBackupOpen, setIsBackupOpen] = useState(false);
+  /** Set while the dialog with the saved logins is open. Without `start` it shows them all. */
+  const [loginsRequest, setLoginsRequest] = useState<{ start?: LoginsStart } | null>(null);
   const [isMonitorOpen, setIsMonitorOpen] = useState(false);
   const toggleMonitor = () => setIsMonitorOpen((prev) => !prev);
   const [commandRequest, setCommandRequest] = useState<{ hostIds: string[]; nonce: number } | null>(null);
@@ -175,7 +190,7 @@ export const App: React.FC = () => {
   const [sftpPathRequest, setSftpPathRequest] = useState<{ hostId: string; path: string; nonce: number } | null>(null);
   const [toasts, setToasts] = useState<ToastItem[]>([]);
   const isDialogOpen =
-    isAddHostModalOpen || isSerialModalOpen || isCommandPaletteOpen || isAppearanceOpen || isBackupOpen || workspaceRequest !== null;
+    isAddHostModalOpen || isSerialModalOpen || isCommandPaletteOpen || isAppearanceOpen || isBackupOpen || loginsRequest !== null || workspaceRequest !== null;
 
   const showToast = (
     message: string,
@@ -197,7 +212,23 @@ export const App: React.FC = () => {
   const dismissToast = useCallback((id: string) => {
     setToasts((prev) => prev.filter((t) => t.id !== id));
   }, []);
-  const { withCredentials, loginDialog } = useLoginDialogs(hostsRef, (host) => handleSaveHost(host));
+  const { withCredentials, loginDialog, secretRequests } = useLoginDialogs({
+    hostsRef,
+    loginsRef,
+    saveHost: (host) => handleSaveHost(host),
+    saveLoginSecret: async (secret) => {
+      try {
+        const { isUnproven } = await changeLogins((api) => api.saveLoginSecret(secret), secret.id);
+        if (isUnproven) showToast('Das Passwort wurde nicht gespeichert: Der Server hat dich ohne es angemeldet, es könnte also falsch sein.', 'warning', 8000);
+      } catch (err) {
+        // The connection is there all the same.
+        showToast(`Zugangsdaten konnten nicht gespeichert werden: ${err instanceof Error ? err.message : String(err)}`, 'error', 10000);
+      }
+    },
+    isLoginWrong: async (id) => (await window.electronAPI?.isLoginWrong(id)) ?? false,
+    getLoginProof: async (host) => (await window.electronAPI?.getLoginProof(host)) ?? { count: 0, isConnected: false },
+    onLogin: (listener) => window.electronAPI?.onLoginSucceeded(listener) ?? (() => {}),
+  });
 
   // Load hosts from the secure store, migrating any legacy browser cache first.
   useEffect(() => {
@@ -238,13 +269,35 @@ export const App: React.FC = () => {
       } else {
         loadedHosts = await window.electronAPI.getHosts();
       }
-      setHosts(loadedHosts);
-      void restoreOpenSessions(loadedHosts);
+      updateHosts(loadedHosts);
+      await loadLogins();
+      void restoreOpenSessions(loadedHosts).finally(() => setHasStarted(true));
       const loadedKeys = await window.electronAPI.listKeys();
       if (Array.isArray(loadedKeys)) setKeys(loadedKeys);
     } catch (err) {
       console.error('Fehler beim Laden der Daten:', err);
+      setHasStarted(true);
       showToast('Hostdaten konnten nicht sicher geladen oder migriert werden. Vorhandene Daten bleiben erhalten.', 'error', 10000);
+    }
+  };
+
+  /** Shows the dialog that manages them. If they could not be read, perhaps the user has replaced the file by now. */
+  const openLogins = (start?: LoginsStart) => {
+    setLoginsRequest({ start });
+    if (loginsProblem) {
+      changeLogins(async (api) => ({ logins: await api.getLogins(), hosts: await api.getHosts() }))
+        .catch((err: unknown) => console.error('Fehler beim Laden der Zugangsdaten:', err));
+    }
+  };
+
+  const loadLogins = async () => {
+    try {
+      setLogins((await window.electronAPI?.getLogins()) ?? []);
+    } catch (err) {
+      // The hosts go on with what is saved in themselves.
+      const message = err instanceof Error ? err.message : String(err);
+      setLoginsProblem(message);
+      showToast(`${message} Hosts, die sie benutzen, fragen beim Verbinden nach dem Passwort.`, 'error', 15000);
     }
   };
 
@@ -260,12 +313,61 @@ export const App: React.FC = () => {
   };
 
   // Host Management
+  /**
+   * All hosts as they are saved by now. `provenLoginId`: see `SecretRequests`. The refs do not wait for the next rendering,
+   * because whoever has just saved something looks there at once.
+   */
+  const updateHosts = (updated: SSHHost[], provenLoginId?: string) => {
+    const former = hostsRef.current;
+    hostsRef.current = updated;
+    setHosts(updated);
+    // Open tabs connect again with their own copy of the host.
+    setSessions((prev) => {
+      const next = prev.map((session) => {
+        const host = session.host && hostOfTab(session.host, updated, session.connected);
+        return host === session.host ? session : { ...session, host };
+      });
+      return next.some((session, index) => session !== prev[index]) ? next : prev;
+    });
+    // Those that wait for the user because of their login may get through with the new one.
+    for (const session of sessionsRef.current) {
+      const isWaiting = connectJobsRef.current.get(session.id)?.state.phase === 'login';
+      const host = isWaiting && session.host && hostToRetry(session.host, former, updated);
+      if (host) void retryAfterLogin(session, host);
+    }
+    secretRequests.hostsChanged(updated, provenLoginId);
+  };
+
+  /** Rejects with a message for the user. */
+  const changeLogins = async <T extends LoginChange & { isUnproven?: boolean }>(
+    change: (api: NonNullable<typeof window.electronAPI>) => Promise<T>,
+    provenLoginId?: string
+  ): Promise<T> => {
+    if (!window.electronAPI) throw new Error('Hostspeicher nicht verfügbar.');
+    if (localStorage.getItem('terminus_hosts') !== null) throw new Error('Die Migration der alten Hostdaten ist noch nicht abgeschlossen.');
+    const result = await change(window.electronAPI);
+    loginsRef.current = result.logins;
+    setLogins(result.logins);
+    setLoginsProblem(null);
+    updateHosts(result.hosts, result.isUnproven ? undefined : provenLoginId);
+    return result;
+  };
+
+  const handleSaveLogin = async (edit: LoginEdit, assignTo: string[]) => {
+    const { id } = await changeLogins((api) => api.saveLogin(edit));
+    // The login is saved, so a failure is not one of the dialog. It is said in a toast.
+    if (assignTo.length > 0) await handleSaveHosts(assignLogin(hostsRef.current, assignTo, id));
+  };
+
+  const handleDeleteLogin = async (id: string) => {
+    await changeLogins((api) => api.deleteLogin(id));
+  };
+
   const handleSaveHost = async (host: SSHHost): Promise<boolean> => {
     try {
       if (!window.electronAPI) throw new Error('Hostspeicher nicht verfügbar.');
       if (localStorage.getItem('terminus_hosts') !== null) throw new Error('Die Migration der alten Hostdaten ist noch nicht abgeschlossen.');
-      const updated = await window.electronAPI.saveHost(host);
-      setHosts(updated);
+      updateHosts(await window.electronAPI.saveHost(host));
       return true;
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err);
@@ -278,7 +380,7 @@ export const App: React.FC = () => {
     try {
       if (!window.electronAPI) throw new Error('Hostspeicher nicht verfügbar.');
       if (localStorage.getItem('terminus_hosts') !== null) throw new Error('Die Migration der alten Hostdaten ist noch nicht abgeschlossen.');
-      setHosts(await window.electronAPI.saveHosts(changed));
+      updateHosts(await window.electronAPI.saveHosts(changed));
       return true;
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err);
@@ -308,7 +410,8 @@ export const App: React.FC = () => {
     const saved = await handleSaveHost(host);
     if (saved && connectAfterSave && hostModalRequestRef.current === requestId) {
       setCreateAndConnectHost(false);
-      void handleConnectTerminal(host);
+      // With the data of its login, which the form does not have.
+      void handleConnectTerminal(hostsRef.current.find(({ id }) => id === host.id) ?? host);
     }
     return saved;
   };
@@ -319,8 +422,7 @@ export const App: React.FC = () => {
     try {
       if (!window.electronAPI) throw new Error('Hostspeicher nicht verfügbar.');
       if (localStorage.getItem('terminus_hosts') !== null) throw new Error('Die Migration der alten Hostdaten ist noch nicht abgeschlossen.');
-      const updated = await window.electronAPI.deleteHost(id);
-      setHosts(updated);
+      updateHosts(await window.electronAPI.deleteHost(id));
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err);
       showToast(`Host konnte nicht gelöscht werden: ${message}`, 'error', 10000);
@@ -338,7 +440,7 @@ export const App: React.FC = () => {
       }
       const newEntries = selectNewHosts(entries, hosts);
       const completed = completeProxyCommands(entries, hosts);
-      for (const host of [...newEntries.map((entry) => entry.host), ...completed]) setHosts(await window.electronAPI.saveHost(host));
+      for (const host of [...newEntries.map((entry) => entry.host), ...completed]) updateHosts(await window.electronAPI.saveHost(host));
       alert(describeImport(newEntries, completed));
     } catch (err: unknown) {
       const message = err instanceof Error ? err.message : String(err);
@@ -382,7 +484,7 @@ export const App: React.FC = () => {
     { id, neededUser: neededUserBefore }: SSHSession,
     host: SSHHost,
     job: ConnectJob,
-    { automatic, cwd = reportedCwd(id) }: Pick<SSHConnectOptions, 'automatic' | 'cwd'> = {}
+    { automatic, cwd = reportedCwd(id), isOneOfMany }: Pick<SSHConnectOptions, 'automatic' | 'cwd' | 'isOneOfMany'> = {}
   ): Promise<boolean> => {
     const api = window.electronAPI;
     if (!api) return false;
@@ -390,30 +492,40 @@ export const App: React.FC = () => {
     const connect = async (current: SSHHost): Promise<true | null> => {
       if (signal.aborted) return null;
       const { cols, rows } = terminalSize(id);
-      const { neededUser, notice } = await api.connectSSH(id, current, cols, rows, { automatic, cwd, neededUserBefore });
+      const { neededUser, notice } = await api.connectSSH(id, current, cols, rows, { automatic, cwd, neededUserBefore, isOneOfMany });
       if (signal.aborted) return null;
       endConnectJob(id);
       // Keep entered credentials in memory so later (auto-)reconnects do not prompt again.
-      setSessions((prev) => prev.map((s) => (s.id === id ? { ...s, host: current, connected: !job.hasSessionEnded, neededUser } : s)));
+      const isConnected = !job.hasSessionEnded;
+      const used = hostOfTab(current, hostsRef.current, isConnected);
+      setSessions((prev) => prev.map((s) => (s.id === id ? { ...s, host: used, connected: isConnected, neededUser } : s)));
       if (notice) terminalBridgeRef.current?.writeNotice(id, notice, 'warning');
       return true;
     };
     try {
-      return !!(await (automatic ? connect(host) : withCredentials(host, connect, signal)));
+      return !!(await (automatic ? connect(withCurrentLogin(host, hostsRef.current)) : withCredentials(host, connect, signal)));
     } catch (err: unknown) {
       if (signal.aborted) return false;
       throw err;
     }
   };
 
-  /** Only the user can go on: here with a click, or by logging in elsewhere. */
-  const waitForLogin = (sessionId: string) => {
-    startConnectJob(sessionId, { phase: 'login' });
+  /**
+   * After an automatic attempt that only the user can help: here with a click, by logging in elsewhere, or by correcting a
+   * login that hosts share. False if none of that would do.
+   */
+  const waitForLogin = ({ id, host }: SSHSession, error: string): boolean => {
+    const isSharedRefusal = isLoginHeldBack(error) || (isLoginRejected(error) && !!host && needsSharedLogin(host, hostsRef.current));
+    if (!isLoginRequired(error) && !isSharedRefusal) return false;
+    startConnectJob(id, { phase: 'login' });
     terminalBridgeRef.current?.writeNotice(
-      sessionId,
-      'Für die Anmeldung wirst du gebraucht. Klicke „Anmelden“ – andere Tabs und Tunnel zu diesem Host kommen dann von selbst zurück.',
+      id,
+      isSharedRefusal
+        ? `${error} Klicke „Anmelden“, oder ändere die Zugangsdaten. Tabs und Tunnel damit kommen dann von selbst zurück.`
+        : 'Für die Anmeldung wirst du gebraucht. Klicke „Anmelden“ – andere Tabs und Tunnel zu diesem Host kommen dann von selbst zurück.',
       'warning'
     );
+    return true;
   };
 
   /** The user has logged in somewhere, which may be all that this tab was waiting for. */
@@ -715,10 +827,7 @@ export const App: React.FC = () => {
       }
     } catch (err: unknown) {
       const message = err instanceof Error ? err.message : String(err);
-      if (isLoginRequired(message)) {
-        waitForLogin(sessionId);
-        return;
-      }
+      if (waitForLogin(session, message)) return;
       if (isAuthError(message) || isHostKeyError(message)) {
         endConnectJob(sessionId);
         terminalBridgeRef.current?.writeNotice(
@@ -767,12 +876,12 @@ export const App: React.FC = () => {
   };
 
   /** Connects a tab added with `addTabs`. False if that failed: it stays open and says why. */
-  const connectAddedTab = async (session: SSHSession, automatic: boolean): Promise<boolean> => {
+  const connectAddedTab = async (session: SSHSession, options: Pick<SSHConnectOptions, 'automatic' | 'isOneOfMany'>): Promise<boolean> => {
     const api = window.electronAPI;
     try {
       if (session.type === 'ssh') {
         const job = connectJobsRef.current.get(session.id);
-        if (session.host && job) await connectTab(session, session.host, job, { automatic });
+        if (session.host && job) await connectTab(session, session.host, job, options);
         // Still there if the user has cancelled it.
         if (connectJobsRef.current.get(session.id) === job) endConnectJob(session.id);
         return true;
@@ -794,14 +903,11 @@ export const App: React.FC = () => {
     } catch (err: unknown) {
       if (!sessionsRef.current.some((s) => s.id === session.id)) return true;
       const message = err instanceof Error ? err.message : String(err);
-      if (isLoginRequired(message)) {
-        waitForLogin(session.id);
-        return true;
-      }
+      if (waitForLogin(session, message)) return true;
       endConnectJob(session.id);
       terminalBridgeRef.current?.writeNotice(
         session.id,
-        `${automatic ? 'Wiederherstellung' : 'Verbindung'} fehlgeschlagen: ${message} – „Neu verbinden“ für einen weiteren Versuch.`,
+        `${options.automatic ? 'Wiederherstellung' : 'Verbindung'} fehlgeschlagen: ${message} – „Neu verbinden“ für einen weiteren Versuch.`,
         'error'
       );
       return false;
@@ -810,7 +916,8 @@ export const App: React.FC = () => {
 
   /** `automatic`: nobody has asked for these connections, so nobody is asked for a password (`SSHConnectOptions`). */
   const connectAddedTabs = async (tabs: SSHSession[], automatic: boolean) => {
-    const results = await Promise.all(tabs.map((tab) => connectAddedTab(tab, automatic)));
+    const isOneOfMany = tabs.filter(({ type }) => type === 'ssh').length > 1;
+    const results = await Promise.all(tabs.map((tab) => connectAddedTab(tab, { automatic, isOneOfMany })));
     const failed = results.filter((isDone) => !isDone).length;
     if (failed === 0) return;
     showToast(
@@ -859,6 +966,8 @@ export const App: React.FC = () => {
     }
     api?.replaceScrollbackSnapshots({});
     restoreStateRef.current = 'done';
+    // Together with the change of the page, not after the tabs have been connected.
+    setHasStarted(true);
     if (restored.length === 0 || !api) return;
 
     addTabs(restored, activeId ?? restored[restored.length - 1].id, 'first');
@@ -935,7 +1044,8 @@ export const App: React.FC = () => {
       }
     };
     window.addEventListener('online', handleOnline);
-    const unsubscribeLogin = window.electronAPI?.onLoginSucceeded(() => {
+    const unsubscribeLogin = window.electronAPI?.onLoginSucceeded((isReleased) => {
+      if (isReleased) secretRequests.loginReleased();
       for (const session of sessionsRef.current) {
         if (session.host && jobs.get(session.id)?.state.phase === 'login') void retryAfterLogin(session, session.host);
       }
@@ -1133,17 +1243,13 @@ export const App: React.FC = () => {
     }
   };
 
-  const handleDeleteKey = async (keyPath: string) => {
-    if (!confirm('Diesen Schlüssel wirklich aus ~/.ssh löschen?')) return;
-    if (window.electronAPI) {
-      try {
-        await window.electronAPI.deleteKey(keyPath);
-        await refreshKeys();
-      } catch (err: unknown) {
-        const message = err instanceof Error ? err.message : String(err);
-        alert(`Fehler beim Löschen: ${message}`);
-      }
-    }
+  const handleDeleteKey = async (keyPath: string): Promise<boolean> => {
+    const users = logins.filter((login) => login.keyPath === keyPath).map(({ name }) => name);
+    const warning = users.length > 0 ? ` Die Zugangsdaten ${quoteNames(users)} benutzen ihn.` : '';
+    if (!window.electronAPI || !confirm(`Diesen Schlüssel wirklich aus ~/.ssh löschen?${warning}`)) return false;
+    await window.electronAPI.deleteKey(keyPath);
+    await refreshKeys();
+    return true;
   };
 
   const handleOpenFinder = (filePath?: string) => {
@@ -1152,7 +1258,10 @@ export const App: React.FC = () => {
     }
   };
 
+  const connectedHostIds = useMemo(() => sessions.flatMap(({ host, connected }) => (host && connected ? [host.id] : [])), [sessions]);
+
   const tabTitles: Record<ActiveTab, string> = {
+    dashboard: 'Dashboard',
     hosts: 'SSH-Hosts & Server',
     terminal: 'Terminal',
     sftp: 'SFTP Dateimanager',
@@ -1250,11 +1359,32 @@ export const App: React.FC = () => {
         </header>
         {/* Viewport */}
         <main style={{ gridArea: 'main' }} className={`min-h-0 relative overflow-hidden ${currentTab === 'terminal' ? '' : 'surface-app'}`}>
+          <div className={currentTab === 'dashboard' ? 'h-full w-full' : 'hidden'}>
+            <ErrorBoundary area="Dashboard">
+              <DashboardPage
+                hosts={hosts}
+                isActive={hasStarted && currentTab === 'dashboard'}
+                connectedHostIds={connectedHostIds}
+                withCredentials={withCredentials}
+                onConnectTerminal={handleConnectTerminal}
+                onNewHost={() => {
+                  setCurrentTab('hosts');
+                  openNewHostModal(false);
+                }}
+                onShowRefusedLogin={(loginId) => openLogins({ loginId, isRefused: true })}
+                onShowToast={showToast}
+              />
+            </ErrorBoundary>
+          </div>
+
           <div className={currentTab === 'hosts' ? 'h-full w-full overflow-y-auto' : 'hidden'}>
             <ErrorBoundary area="Host-Verwaltung">
               <HostManager
                 hosts={hosts}
                 keys={keys}
+                logins={logins}
+                loginsProblem={loginsProblem}
+                onOpenLogins={(isNew) => openLogins(isNew ? {} : undefined)}
                 searchQuery={searchQuery}
                 onSearchQueryChange={setSearchQuery}
                 isAddModalOpen={isAddHostModalOpen}
@@ -1371,6 +1501,7 @@ export const App: React.FC = () => {
                 onDeleteKey={handleDeleteKey}
                 onOpenFinder={handleOpenFinder}
                 hosts={hosts}
+                logins={logins}
                 onSaveHost={handleSaveHost}
                 withCredentials={withCredentials}
               />
@@ -1496,6 +1627,7 @@ export const App: React.FC = () => {
           onOpenSavedWorkspace={handleOpenSavedWorkspace}
           onSaveWorkspace={() => setWorkspaceRequest({ action: 'save' })}
           onToggleMonitor={handleMonitorCommand}
+          onOpenLogins={() => openLogins()}
           onOpenBackup={() => setIsBackupOpen(true)}
           onOpenAppearance={() => setIsAppearanceOpen(true)}
           appThemeId={appearance.appTheme}
@@ -1529,13 +1661,34 @@ export const App: React.FC = () => {
         )}
       </ErrorBoundary>
 
+      {/* Login data that several hosts share */}
+      <ErrorBoundary area="Zugangsdaten" variant="overlay">
+        {loginsRequest && (
+          <LoginsDialog
+            logins={logins}
+            hosts={hosts}
+            keys={keys}
+            problem={loginsProblem}
+            start={loginsRequest.start}
+            onSave={handleSaveLogin}
+            onDelete={handleDeleteLogin}
+            onClose={() => setLoginsRequest(null)}
+          />
+        )}
+      </ErrorBoundary>
+
       {/* Export and import of hosts and settings */}
       <ErrorBoundary area="Sicherung" variant="overlay">
         <BackupModal
           isOpen={isBackupOpen}
           hosts={hosts}
+          logins={logins}
           onClose={() => setIsBackupOpen(false)}
-          onHostsImported={setHosts}
+          onImported={(imported, importedLogins) => {
+            loginsRef.current = importedLogins;
+            setLogins(importedLogins);
+            updateHosts(imported);
+          }}
           onShowToast={showToast}
         />
       </ErrorBoundary>

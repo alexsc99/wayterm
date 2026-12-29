@@ -1,6 +1,6 @@
 import crypto from 'crypto';
 import type { SSHHost } from '../../src/types';
-import type { BackupSettings } from '../../src/types/backup';
+import type { BackupLogin, BackupSettings } from '../../src/types/backup';
 import { isRecord } from '../../src/utils/backup';
 
 const FORMAT = 'wayterm-backup';
@@ -8,6 +8,7 @@ const VERSION = 1;
 export const MAX_BACKUP_BYTES = 20 * 1024 * 1024;
 /** More of them would block the app while they are compared and saved. */
 const MAX_HOSTS = 5000;
+const MAX_LOGINS = 500;
 
 const CIPHER = 'aes-256-gcm';
 const IV_BYTES = 12;
@@ -19,6 +20,15 @@ const SCRYPT = { N: 2 ** 17, r: 8, p: 1 };
 const MAX_SCRYPT_N = 2 ** 18;
 
 export type HostSecrets = Pick<SSHHost, 'password' | 'passphrase'>;
+
+/** By the id of the host or login. */
+export interface BackupSecrets {
+  hosts: Map<string, HostSecrets>;
+  logins: Map<string, HostSecrets>;
+}
+
+/** With the secret, which only gets into the encrypted part. */
+export type LoginWithSecret = BackupLogin & { secret?: string };
 
 interface EncryptedSecrets {
   kdf: 'scrypt';
@@ -39,6 +49,8 @@ export interface BackupFile {
   createdAt: unknown;
   appVersion: unknown;
   hosts: unknown[];
+  /** Since 1.17. */
+  logins?: unknown[];
   settings: unknown;
   secrets?: unknown;
 }
@@ -53,19 +65,27 @@ function deriveKey(password: string, salt: Buffer, N: number): Buffer {
 const authenticatedPart = (file: object, secrets: object): Buffer =>
   Buffer.from(JSON.stringify({ ...file, secrets: { ...secrets, tag: undefined, data: undefined } }));
 
-function encryptSecrets(file: object, hosts: readonly SSHHost[], password: string): EncryptedSecrets {
+function encryptSecrets(file: object, hosts: readonly SSHHost[], logins: readonly LoginWithSecret[], password: string): EncryptedSecrets {
   const salt = crypto.randomBytes(SALT_BYTES);
   const iv = crypto.randomBytes(IV_BYTES);
   const parameters = { kdf: 'scrypt' as const, ...SCRYPT, salt: salt.toString('base64'), cipher: CIPHER, iv: iv.toString('base64') } as const;
   const cipher = crypto.createCipheriv(CIPHER, deriveKey(password, salt, SCRYPT.N), iv, { authTagLength: TAG_BYTES });
   cipher.setAAD(authenticatedPart(file, parameters));
-  const secrets = hosts.flatMap(({ id, password, passphrase }) => (password || passphrase ? [{ id, password, passphrase }] : []));
+  const secrets = [
+    // Also those that come from a login: other versions and Wayterm for Android do not know it.
+    ...hosts.flatMap(({ id, password, passphrase }) => (password || passphrase ? [{ id, password, passphrase }] : [])),
+    // They belong to no host. Wayterm for Android refuses the whole list if an `id` is missing.
+    ...logins.flatMap(({ id: loginId, authType, secret }) =>
+      (secret ? [{ id: '', loginId, [authType === 'key' ? 'passphrase' : 'password']: secret }] : [])),
+  ];
   const data = Buffer.concat([cipher.update(JSON.stringify(secrets), 'utf8'), cipher.final()]);
   return { ...parameters, tag: cipher.getAuthTag().toString('base64'), data: data.toString('base64') };
 }
 
 /** Content of the file. Passwords and passphrases are only in it with `password`, and only encrypted. */
-export function createBackup(hosts: readonly SSHHost[], settings: BackupSettings, appVersion: string, password?: string): string {
+export function createBackup(
+  hosts: readonly SSHHost[], logins: readonly LoginWithSecret[], settings: BackupSettings, appVersion: string, password?: string,
+): string {
   const file = {
     format: FORMAT,
     version: VERSION,
@@ -78,12 +98,19 @@ export function createBackup(hosts: readonly SSHHost[], settings: BackupSettings
       delete plainHost.jumpSecrets;
       return plainHost;
     }),
+    ...(logins.length > 0
+      ? {
+        logins: logins.map(({ id, name, username, authType, keyPath, isDefault, createdAt, secret }) => ({
+          id, name, username, authType, keyPath, isDefault, createdAt, ...(password !== undefined && secret ? { hasSecret: true } : {}),
+        })),
+      }
+      : {}),
     settings,
   };
-  const secrets = password === undefined ? {} : { secrets: encryptSecrets(file, hosts, password) };
+  const secrets = password === undefined ? {} : { secrets: encryptSecrets(file, hosts, logins, password) };
   const content = JSON.stringify({ ...file, ...secrets }, null, 2);
-  if (hosts.length > MAX_HOSTS || Buffer.byteLength(content) > MAX_BACKUP_BYTES) {
-    throw new Error(`Das ist zu viel für eine Sicherung. Möglich sind ${MAX_HOSTS} Hosts und ${MAX_BACKUP_BYTES / 1024 / 1024} MB.`);
+  if (hosts.length > MAX_HOSTS || logins.length > MAX_LOGINS || Buffer.byteLength(content) > MAX_BACKUP_BYTES) {
+    throw new Error(`Das ist zu viel für eine Sicherung. Möglich sind ${MAX_HOSTS} Hosts, ${MAX_LOGINS} Zugangsdaten und ${MAX_BACKUP_BYTES / 1024 / 1024} MB.`);
   }
   return content;
 }
@@ -108,6 +135,9 @@ export function parseBackup(content: string): BackupFile {
   if (file.hosts.length > MAX_HOSTS) {
     throw new Error(`Diese Sicherung enthält zu viele Hosts. Möglich sind ${MAX_HOSTS}.`);
   }
+  if (Array.isArray(file.logins) && file.logins.length > MAX_LOGINS) {
+    throw new Error(`Diese Sicherung enthält zu viele Zugangsdaten. Möglich sind ${MAX_LOGINS}.`);
+  }
   return file as unknown as BackupFile;
 }
 
@@ -123,8 +153,8 @@ function readParameters(secrets: unknown): { N: number; salt: Buffer; iv: Buffer
   return { N, salt, iv, tag, data };
 }
 
-/** Passwords and passphrases by host id. Fails if the password is wrong or the file was changed. */
-export function decryptSecrets(file: BackupFile, password: string): Map<string, HostSecrets> {
+/** Fails if the password is wrong or the file was changed. */
+export function decryptSecrets(file: BackupFile, password: string): BackupSecrets {
   const parameters = readParameters(file.secrets);
   if (!parameters) {
     throw new Error('Die Passwörter in dieser Sicherung sind beschädigt. Lass das Passwort leer, um die Hosts ohne sie zu importieren.');
@@ -140,11 +170,13 @@ export function decryptSecrets(file: BackupFile, password: string): Map<string, 
   } catch {
     throw new Error('Das Passwort ist falsch, oder die Datei wurde nachträglich geändert. Es wurde nichts importiert.');
   }
-  const secrets = new Map<string, HostSecrets>();
+  const secrets: BackupSecrets = { hosts: new Map(), logins: new Map() };
   for (const entry of Array.isArray(entries) ? entries : []) {
-    if (!isRecord(entry) || typeof entry.id !== 'string') continue;
-    const { id, password: hostPassword, passphrase } = entry;
-    secrets.set(id, {
+    if (!isRecord(entry)) continue;
+    const { id, loginId, password: hostPassword, passphrase } = entry;
+    const [owners, ownerId] = typeof loginId === 'string' ? [secrets.logins, loginId] : [secrets.hosts, id];
+    if (typeof ownerId !== 'string') continue;
+    owners.set(ownerId, {
       ...(typeof hostPassword === 'string' && hostPassword ? { password: hostPassword } : {}),
       ...(typeof passphrase === 'string' && passphrase ? { passphrase } : {}),
     });

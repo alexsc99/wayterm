@@ -1,10 +1,13 @@
 import React, { useState, useEffect, useRef, useMemo } from 'react';
 import { createPortal } from 'react-dom';
-import { SSHHost, SSHKeyFile, PortForward, PortForwardType, TunnelState } from '../types';
+import { SavedLogin, SSHHost, SSHKeyFile, PortForward, PortForwardType, TunnelState } from '../types';
 import { applyHostEdit, cleanGroupName, findGroup } from '../utils/hostEdit';
 import { filterChoices, filterHosts, type HostFilter } from '../utils/hostFilter';
 import { ALL_HOSTS, folderNames, hostsInView, isExistingView, type HostView } from '../utils/hostGroups';
+import { LOGIN_FIELDS } from '../utils/credentials';
+import { findLogin, sortLogins } from '../utils/logins';
 import { HostList } from './hosts/HostList';
+import { HostLoginFields } from './hosts/HostLoginFields';
 import { HostOrderFields } from './hosts/HostOrderFields';
 import { handleModalKeys, useModalFocus } from './hosts/modalFocus';
 import { useHostFolders } from './hosts/useHostFolders';
@@ -12,8 +15,7 @@ import {
   Archive,
   Server,
   Trash2,
-  Key,
-  Lock,
+  IdCard,
   Plus,
   X,
   DownloadCloud,
@@ -119,6 +121,12 @@ const NoHosts: React.FC<{ text: string; children: React.ReactNode }> = ({ text, 
 interface HostManagerProps {
   hosts: SSHHost[];
   keys: SSHKeyFile[];
+  /** Saved logins that hosts can share. */
+  logins: SavedLogin[];
+  /** Why they could not be read. */
+  loginsProblem: string | null;
+  /** Opens the dialog that manages them, for a new one with its form. */
+  onOpenLogins: (isNew: boolean) => void;
   searchQuery: string;
   onSearchQueryChange?: (q: string) => void;
   isAddModalOpen: boolean;
@@ -148,6 +156,9 @@ interface HostManagerProps {
 export const HostManager: React.FC<HostManagerProps> = ({
   hosts,
   keys,
+  logins,
+  loginsProblem,
+  onOpenLogins,
   searchQuery,
   onSearchQueryChange,
   isAddModalOpen,
@@ -212,7 +223,10 @@ export const HostManager: React.FC<HostManagerProps> = ({
   // The filter goes away with its last host, e.g. the last production server, and does not come back with the next one.
   if (activeFilter !== chosenFilter) setChosenFilter(activeFilter);
   const isFiltered = activeFilter !== 'all' || localSearch.trim() !== '';
-  const visibleHosts = useMemo(() => filterHosts(viewedHosts, activeFilter, localSearch), [viewedHosts, activeFilter, localSearch]);
+  const loginNames = useMemo(() => new Map(logins.map(({ id, name }) => [id, name])), [logins]);
+  const visibleHosts = useMemo(
+    () => filterHosts(viewedHosts, activeFilter, localSearch, loginNames), [viewedHosts, activeFilter, localSearch, loginNames]
+  );
 
   // Form State
   const [formData, setFormData] = useState<Partial<SSHHost>>({
@@ -232,8 +246,7 @@ export const HostManager: React.FC<HostManagerProps> = ({
     () => folderNames(hosts.filter(({ id }) => id !== editingHost?.id), folders.folders.filter((name) => name !== editingHost?.group)),
     [hosts, folders.folders, editingHost]
   );
-  /** From another Mac, or from a folder that is not listed here. Without an option of its own the first key would seem to be chosen. */
-  const isKeyUnlisted = !!formData.keyPath && !keys.some(({ path }) => path === formData.keyPath);
+  const sortedLogins = useMemo(() => sortLogins(logins), [logins]);
   const jumpCandidates = hosts.filter((h) => h.id !== editingHost?.id);
   const jumpError = (() => {
     const jumpId = formData.jumpHostId;
@@ -261,6 +274,7 @@ export const HostManager: React.FC<HostManagerProps> = ({
       password: '',
       passphrase: '',
       keyPath: '',
+      loginId: logins.find(({ isDefault }) => isDefault)?.id,
       // Not for a new terminal: that is asked for from everywhere.
       group: view.kind === 'folder' && !createAndConnect ? view.name || undefined : undefined,
     });
@@ -273,13 +287,6 @@ export const HostManager: React.FC<HostManagerProps> = ({
   useEffect(() => {
     if (newHostRequestId > 0) resetNewHostDraft();
   }, [newHostRequestId]);
-
-  // Only for a login with a key: another host would be changed by just opening and saving it.
-  useEffect(() => {
-    if (isAddModalOpen && formData.authType === 'key' && !formData.keyPath && keys.length > 0) {
-      setFormData((prev) => (prev.keyPath ? prev : { ...prev, keyPath: keys[0].path }));
-    }
-  }, [keys, isAddModalOpen, formData.authType, formData.keyPath]);
 
   const openAddModal = () => {
     resetNewHostDraft();
@@ -324,7 +331,9 @@ export const HostManager: React.FC<HostManagerProps> = ({
       setFormError('Bitte gib einen Hostnamen oder eine IP-Adresse an.');
       return;
     }
-    if (!formData.username?.trim()) {
+    const login = findLogin(logins, formData);
+    const username = (login?.username ?? formData.username ?? '').trim();
+    if (!username) {
       setFormError('Bitte gib einen Benutzernamen an.');
       return;
     }
@@ -363,14 +372,19 @@ export const HostManager: React.FC<HostManagerProps> = ({
       label: (formData.label && formData.label.trim()) || formData.hostname.trim(),
       hostname: formData.hostname.trim(),
       port: parsePortValue(portInput) ?? 22,
-      username: formData.username.trim(),
-      authType: formData.authType || 'password',
+      username,
+      authType: login?.authType ?? formData.authType ?? 'password',
+      // The secret of a login is not known here, and the one in the form is not that of another login.
+      ...(login && login.id !== editingHost?.loginId ? { keyPath: login.keyPath, password: undefined, passphrase: undefined } : {}),
       createdAt: editingHost ? editingHost.createdAt : Date.now(),
       proxyCommand: formData.jumpHostId ? undefined : formData.proxyCommand?.trim() || undefined,
       portForwards: portForwards.length > 0 ? portForwards : undefined,
       group: findGroup(group, otherGroups) ?? (group || undefined),
       startupCommand: formData.startupCommand?.trim() || undefined,
     };
+    // The id of a login that is gone stays as long as nothing else is entered. Perhaps the file with the logins is only damaged.
+    const isOwnData = LOGIN_FIELDS.some((field) => (edited[field] || '') !== (editingHost?.[field] || ''));
+    if (!login && isOwnData) edited.loginId = undefined;
     const savedHost = hosts.find(({ id }) => id === editingHost?.id) ?? editingHost;
     const hostToSave = editingHost && savedHost ? applyHostEdit(savedHost, editingHost, edited) : edited;
 
@@ -403,7 +417,7 @@ export const HostManager: React.FC<HostManagerProps> = ({
   return (
     <div className="p-6 max-w-7xl mx-auto space-y-6">
       {/* Top action bar */}
-      <div className="flex flex-col xl:flex-row xl:items-center justify-between gap-3 border-b border-zinc-800 pb-4">
+      <div className="flex flex-col 2xl:flex-row 2xl:items-center justify-between gap-3 border-b border-zinc-800 pb-4">
         <div className="min-w-0">
           <h2 className="text-lg font-semibold text-zinc-100 flex items-center gap-2">
             <Server className="w-5 h-5 text-blue-400" />
@@ -414,7 +428,7 @@ export const HostManager: React.FC<HostManagerProps> = ({
           </p>
         </div>
 
-        <div className="flex flex-wrap items-center gap-2 xl:shrink-0">
+        <div className="flex flex-wrap items-center gap-2 2xl:shrink-0">
           {onOpenSerialModal && (
             <button
               onClick={onOpenSerialModal}
@@ -432,6 +446,14 @@ export const HostManager: React.FC<HostManagerProps> = ({
           >
             <DownloadCloud className="w-3.5 h-3.5" />
             <span>~/.ssh/config importieren</span>
+          </button>
+          <button
+            onClick={() => onOpenLogins(false)}
+            className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-zinc-700 bg-zinc-900 hover:bg-zinc-800 text-zinc-300 text-xs font-medium transition-colors"
+            title="Benutzer mit Passwort oder Key verwalten, die mehrere Hosts benutzen"
+          >
+            <IdCard className="w-3.5 h-3.5" />
+            <span>Zugangsdaten</span>
           </button>
           <button
             onClick={onOpenBackup}
@@ -540,6 +562,9 @@ export const HostManager: React.FC<HostManagerProps> = ({
           }
           isFiltered={isFiltered}
           keys={keys}
+          logins={sortedLogins}
+          loginsProblem={loginsProblem}
+          onOpenLogins={onOpenLogins}
           tunnels={tunnels}
           onEdit={openEditModal}
           onDeleteHost={onDeleteHost}
@@ -645,111 +670,13 @@ export const HostManager: React.FC<HostManagerProps> = ({
                 </div>
               </div>
 
-              <div>
-                <label htmlFor="host-username" className="block text-xs font-medium text-zinc-400 mb-1">
-                  Benutzername *
-                </label>
-                <input
-                  id="host-username"
-                  type="text"
-                  required
-                  placeholder="root oder ubuntu"
-                  value={formData.username || ''}
-                  onChange={(e) => setFormData({ ...formData, username: e.target.value })}
-                  className="w-full bg-zinc-950 border border-zinc-700 rounded-lg px-3 py-2 text-xs text-zinc-100 focus:outline-none focus:border-blue-500 font-mono"
-                />
-              </div>
-
-              {/* Auth Type Selection */}
-              <div>
-                <label className="block text-xs font-medium text-zinc-400 mb-1.5">
-                  Authentifizierungsmethode
-                </label>
-                <div className="grid grid-cols-2 gap-2">
-                  <button
-                    type="button"
-                    onClick={() => setFormData({ ...formData, authType: 'key' })}
-                    className={`py-2 px-3 rounded-lg border text-xs font-medium flex items-center justify-center gap-1.5 transition-all ${
-                      formData.authType === 'key'
-                        ? 'border-blue-500 bg-blue-500/10 text-blue-400'
-                        : 'border-zinc-800 bg-zinc-950 text-zinc-400 hover:text-zinc-200'
-                    }`}
-                  >
-                    <Key className="w-3.5 h-3.5" />
-                    SSH-Key (~/.ssh)
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setFormData({ ...formData, authType: 'password' })}
-                    className={`py-2 px-3 rounded-lg border text-xs font-medium flex items-center justify-center gap-1.5 transition-all ${
-                      formData.authType === 'password'
-                        ? 'border-blue-500 bg-blue-500/10 text-blue-400'
-                        : 'border-zinc-800 bg-zinc-950 text-zinc-400 hover:text-zinc-200'
-                    }`}
-                  >
-                    <Lock className="w-3.5 h-3.5" />
-                    Passwort
-                  </button>
-                </div>
-              </div>
-
-              {/* Conditional Auth Inputs */}
-              {formData.authType === 'key' ? (
-                <div className="space-y-3 p-3 bg-zinc-950/60 rounded-xl border border-zinc-800">
-                  <div>
-                    <label htmlFor="host-key" className="block text-xs font-medium text-zinc-400 mb-1">
-                      Schlüssel aus ~/.ssh auswählen
-                    </label>
-                    {keys.length === 0 && !isKeyUnlisted ? (
-                      <p className="text-xs text-amber-300">
-                        Keine Keys in ~/.ssh gefunden. Erstelle zuerst einen im Bereich „SSH-Keys“.
-                      </p>
-                    ) : (
-                      <select
-                        id="host-key"
-                        value={formData.keyPath || (keys[0] ? keys[0].path : '')}
-                        onChange={(e) => setFormData({ ...formData, keyPath: e.target.value })}
-                        className="w-full bg-zinc-900 border border-zinc-700 rounded-lg px-3 py-2 text-xs text-zinc-100 focus:outline-none focus:border-blue-500"
-                      >
-                        {isKeyUnlisted && <option value={formData.keyPath}>{formData.keyPath} (nicht in ~/.ssh gefunden)</option>}
-                        {keys.map((k) => (
-                          <option key={k.path} value={k.path}>
-                            {k.name} ({k.type.toUpperCase()}) {k.isEncrypted ? '🔒 Passphrase' : ''}
-                          </option>
-                        ))}
-                      </select>
-                    )}
-                  </div>
-
-                  <div>
-                    <label htmlFor="host-passphrase" className="block text-xs font-medium text-zinc-400 mb-1">
-                      Key-Passphrase (nur nötig, wenn der Schlüssel geschützt ist und nicht im ssh-agent liegt)
-                    </label>
-                    <input
-                      id="host-passphrase"
-                      type="password"
-                      placeholder="Passphrase für Schlüssel"
-                      value={formData.passphrase || ''}
-                      onChange={(e) => setFormData({ ...formData, passphrase: e.target.value })}
-                      className="w-full bg-zinc-900 border border-zinc-700 rounded-lg px-3 py-2 text-xs text-zinc-100 focus:outline-none focus:border-blue-500"
-                    />
-                  </div>
-                </div>
-              ) : (
-                <div className="p-3 bg-zinc-950/60 rounded-xl border border-zinc-800">
-                  <label htmlFor="host-password" className="block text-xs font-medium text-zinc-400 mb-1">
-                    Passwort (optional, wird sonst beim Verbinden abgefragt)
-                  </label>
-                  <input
-                    id="host-password"
-                    type="password"
-                    placeholder="SSH-Passwort für Login..."
-                    value={formData.password || ''}
-                    onChange={(e) => setFormData({ ...formData, password: e.target.value })}
-                    className="w-full bg-zinc-900 border border-zinc-700 rounded-lg px-3 py-2 text-xs text-zinc-100 focus:outline-none focus:border-blue-500"
-                  />
-                </div>
-              )}
+              <HostLoginFields
+                value={formData}
+                opened={editingHost}
+                logins={sortedLogins}
+                keys={keys}
+                onChange={(patch) => setFormData((prev) => ({ ...prev, ...patch }))}
+              />
 
               <HostOrderFields
                 value={formData}
