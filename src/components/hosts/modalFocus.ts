@@ -1,4 +1,4 @@
-import { useEffect, useRef, type KeyboardEvent, type RefObject } from 'react';
+import { useEffect, useRef, type KeyboardEvent, type MouseEvent, type RefObject } from 'react';
 
 /**
  * Focus for dialogs the user opens: it goes to the element marked with `data-initial-focus` (`select`: with its text
@@ -23,6 +23,16 @@ export function useModalFocus(isOpen: boolean): RefObject<HTMLDivElement> {
   }, [isOpen]);
 
   return wrapperRef;
+}
+
+/**
+ * For `onClickCapture` of a dialog whose content changes with a click: the second one of a double click would hit something
+ * that has just come there, and that the user has not even seen.
+ */
+export function ignoreSecondClick(event: MouseEvent<HTMLElement>): void {
+  if (event.detail < 2) return;
+  event.preventDefault();
+  event.stopPropagation();
 }
 
 /** Keys of a dialog: Escape closes it, Tab goes round in it, and no shortcut of the window behind it works. */

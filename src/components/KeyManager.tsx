@@ -1,6 +1,6 @@
 import React, { useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { SSHHost, SSHKeyFile } from '../types';
+import { SavedLogin, SSHHost, SSHKeyFile } from '../types';
 import type { WithCredentials } from '../hooks/useLoginDialogs';
 import { DeployKeyModal } from './DeployKeyModal';
 import { handleModalKeys, useModalFocus } from './hosts/modalFocus';
@@ -29,9 +29,11 @@ interface KeyManagerProps {
     comment?: string;
     passphrase?: string;
   }) => Promise<void>;
-  onDeleteKey: (keyPath: string) => Promise<void>;
+  /** False if the user has changed their mind. */
+  onDeleteKey: (keyPath: string) => Promise<boolean>;
   onOpenFinder: (filePath?: string) => void;
   hosts: SSHHost[];
+  logins: SavedLogin[];
   onSaveHost: (host: SSHHost) => Promise<boolean>;
   withCredentials: WithCredentials;
 }
@@ -43,6 +45,7 @@ export const KeyManager: React.FC<KeyManagerProps> = ({
   onDeleteKey,
   onOpenFinder,
   hosts,
+  logins,
   onSaveHost,
   withCredentials,
 }) => {
@@ -270,9 +273,9 @@ export const KeyManager: React.FC<KeyManagerProps> = ({
                     <button
                       onClick={async () => {
                         try {
-                          await onDeleteKey(k.path);
+                          const isDeleted = await onDeleteKey(k.path);
                           setDeletingKeyPath(null);
-                          showStatus(`Schlüssel "${k.name}" wurde gelöscht.`, 4000);
+                          if (isDeleted) showStatus(`Schlüssel "${k.name}" wurde gelöscht.`, 4000);
                         } catch (err: unknown) {
                           const message = err instanceof Error ? err.message : 'Unbekannter Fehler';
                           setErrorBanner(`Fehler beim Löschen des Schlüssels: ${message}`);
@@ -309,6 +312,7 @@ export const KeyManager: React.FC<KeyManagerProps> = ({
         <DeployKeyModal
           sshKey={deployedKey}
           hosts={hosts}
+          logins={logins}
           withCredentials={withCredentials}
           onSaveHost={onSaveHost}
           onClose={() => setDeployedKey(null)}

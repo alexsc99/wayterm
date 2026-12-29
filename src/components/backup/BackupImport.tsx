@@ -1,9 +1,10 @@
-import React, { useEffect, useId, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
 import { AlertTriangle, FileJson } from 'lucide-react';
-import type { SSHHost } from '../../types';
+import type { SavedLogin, SSHHost } from '../../types';
 import type { BackupApplyOptions, BackupPreview } from '../../types/backup';
 import {
-  compareWithSaved, countHosts, describeSettings, differences, findSettingsRisks, hostActions, readSettings, type HostAction, type SettingsRisk,
+  compareLogins, countHosts, describeSettings, describeWay, differences, findSettingsRisks, hostActions, loginDifferences, planImport, readSettings,
+  type AskingHost, type HostAction, type ImportOptions, type ImportPlan, type SettingsRisk,
 } from '../../utils/backup';
 import { serverAddress } from '../../utils/credentials';
 import { hostName } from '../../utils/hostGroups';
@@ -12,15 +13,16 @@ import { ProductionBadge } from '../hosts/ProductionBadge';
 import { PasswordField } from './PasswordField';
 import { SYSTEM_WORDS } from '../../utils/platform';
 
-export interface ImportChoice extends Pick<BackupApplyOptions, 'onConflict'> {
+export interface ImportChoice extends Pick<BackupApplyOptions, 'onConflict' | 'mayUseMyLogins'> {
   password: string;
   withSettings: boolean;
 }
 
 interface BackupImportProps {
   preview: BackupPreview;
-  /** The hosts that are saved now. */
+  /** Hosts and logins that are saved now. */
   hosts: SSHHost[];
+  logins: SavedLogin[];
   /** Why the last attempt has failed. */
   error: string | null;
   onBack: () => void;
@@ -36,7 +38,7 @@ const ACTION_NAMES: Readonly<Record<HostAction['kind'], string>> = {
 
 const CONFLICT_CHOICES = [
   { value: 'keep', label: 'Meine behalten' },
-  { value: 'replace', label: 'Durch die aus der Datei ersetzen' },
+  { value: 'replace', label: 'Durch die Fassung der Datei ersetzen' },
 ] as const;
 
 function describeOrigin({ createdAt, appVersion }: BackupPreview): string {
@@ -125,29 +127,63 @@ const SettingsWarning = React.memo<{ risks: SettingsRisk[] }>(({ risks }) => (
   </Warning>
 ));
 
+const AskingList = React.memo<{ asking: AskingHost[]; logins: SavedLogin[] }>(({ asking, logins }) => (
+  <ul tabIndex={0} aria-label="Hosts, die meine Zugangsdaten benutzen würden" className={`max-h-28 space-y-1.5 ${LIST_CLASSES}`}>
+    {asking.map((entry) => (
+      <li key={entry.host.id}>
+        <span className="block truncate font-medium text-zinc-200">{unambiguousText(hostName(entry.host))}</span>
+        {/* Never cut off: the end may be what the user has to know. */}
+        <span className="block break-all text-[11px] text-zinc-400">{unambiguousText(describeWay(entry))}</span>
+        <span className="block truncate text-[11px] text-zinc-500">{logins.find(({ id }) => id === entry.host.loginId)?.name}</span>
+      </li>
+    ))}
+  </ul>
+));
+
 /** What an import of the chosen file would do, and what the user can decide about it. */
-export const BackupImport: React.FC<BackupImportProps> = ({ preview, hosts, error, onBack, onImport }) => {
+export const BackupImport: React.FC<BackupImportProps> = ({ preview, hosts, logins, error, onBack, onImport }) => {
   const hostsHeadingId = useId();
+  const loginsHeadingId = useId();
   const passwordHintId = useId();
   const passwordRef = useRef<HTMLInputElement>(null);
   const [onConflict, setOnConflict] = useState<ImportChoice['onConflict']>('keep');
   const [withSettings, setWithSettings] = useState(true);
   const [password, setPassword] = useState('');
+  const [mayUseMyLogins, setMayUseMyLogins] = useState(false);
+  const hasPassword = password !== '';
 
-  const { comparison, listed } = useMemo(() => {
-    const comparison = compareWithSaved(preview.hosts, hosts);
+  const planFor = useCallback((choice: Pick<ImportOptions, 'isReplacing' | 'mayUseMyLogins'>): ImportPlan => planImport({
+    fileHosts: preview.hosts, fileLogins: preview.logins, savedHosts: hosts, savedLogins: logins, ...choice,
+    hasFileSecret: (loginId) => hasPassword && preview.logins.some(({ id, hasSecret }) => id === loginId && hasSecret),
+  }), [preview, hosts, logins, hasPassword]);
+  const { listed, added, changed, same, duplicates, asking, losingJumpHost } = useMemo(() => {
+    const isReplacing = onConflict === 'replace';
+    const { added, duplicates, asking, withoutJumpHost } = planFor({ isReplacing, mayUseMyLogins });
+    // Hosts differ whatever is chosen: otherwise nobody would see what the import could do with the consent of the user.
+    const others = planFor({ isReplacing: true, mayUseMyLogins: true });
     const listed: ListedHost[] = [
-      ...comparison.added.map((host) => ({ host, isNew: true, detail: unambiguousText(serverAddress(host)) })),
-      ...comparison.changed.map(({ mine, theirs }) => ({
+      ...added.map((host) => ({ host, isNew: true, detail: unambiguousText(serverAddress(host)) })),
+      ...others.changed.map(({ mine, theirs }) => ({
         host: theirs,
         isNew: false,
         detail: `Unterschiede: ${differences(mine, theirs).join(', ')}`,
       })),
     ];
-    return { comparison, listed };
-  }, [preview.hosts, hosts]);
-  const { added, changed, same, withoutJumpHost, duplicates } = comparison;
-  const losingJumpHost = listed.filter(({ host, isNew }) => withoutJumpHost.has(host) && (isNew || onConflict === 'replace'));
+    const losingJumpHost = listed.filter(({ host, isNew }) => (isNew ? withoutJumpHost.has(host) : isReplacing && others.withoutJumpHost.has(host)));
+    return { listed, added, changed: others.changed, same: others.same, duplicates, asking, losingJumpHost };
+  }, [planFor, onConflict, mayUseMyLogins]);
+  const loginComparison = useMemo(() => compareLogins(preview.logins, logins), [preview.logins, logins]);
+  const listedLogins = [
+    ...loginComparison.added.map((login) => ({ login, isNew: true, detail: `Benutzer ${unambiguousText(login.username)}` })),
+    ...loginComparison.changed.map(({ mine, theirs }) => ({
+      login: theirs, isNew: false, detail: `Unterschiede: ${loginDifferences(mine, theirs).join(', ')}`,
+    })),
+  ];
+  const conflicts = [
+    changed.length > 0 ? 'Hosts' : null, loginComparison.changed.length > 0 ? 'Zugangsdaten' : null,
+  ].filter((what) => what !== null).join(' und ');
+  const sendsPassword = asking.some(({ host }) =>
+    logins.some(({ id, authType, hasSecret }) => id === host.loginId && authType === 'password' && hasSecret));
   const settings = describeSettings(preview.settings);
   const risks = useMemo(() => findSettingsRisks(readSettings(localStorage), preview.settings), [preview.settings]);
   const notes = [
@@ -169,7 +205,7 @@ export const BackupImport: React.FC<BackupImportProps> = ({ preview, hosts, erro
       className="min-h-0 flex-1 flex flex-col"
       onSubmit={(e) => {
         e.preventDefault();
-        onImport({ onConflict, password, withSettings: withSettings && settings.length > 0 });
+        onImport({ onConflict, password, withSettings: withSettings && settings.length > 0, mayUseMyLogins });
       }}
     >
       <div className="min-h-0 flex-1 overflow-y-auto px-5 py-4 space-y-4">
@@ -191,27 +227,89 @@ export const BackupImport: React.FC<BackupImportProps> = ({ preview, hosts, erro
               : `${added.length} neu, ${changed.length} anders als hier, ${same.length} gleich`}
           </p>
           {listed.length > 0 && <HostList listed={listed} />}
-          {changed.length > 0 && (
-            <fieldset className="space-y-1.5">
-              <legend className="text-xs text-zinc-400 mb-1.5">Hosts, die hier anders sind:</legend>
-              {CONFLICT_CHOICES.map(({ value, label }) => (
-                <label key={value} className="flex items-center gap-2 text-xs text-zinc-300 cursor-pointer">
-                  <input
-                    type="radio"
-                    name="backup-conflict"
-                    checked={onConflict === value}
-                    onChange={() => setOnConflict(value)}
-                    className="accent-blue-500"
-                  />
-                  {label}
-                </label>
-              ))}
-            </fieldset>
-          )}
           {notes.map((note) => (
             <p key={note} className="max-h-24 overflow-y-auto text-[11px] text-amber-300 break-words">{note}</p>
           ))}
         </section>
+
+        {preview.logins.length > 0 && (
+          <section aria-labelledby={loginsHeadingId} className="space-y-2">
+            <h4 id={loginsHeadingId} className="text-xs font-semibold text-zinc-100">Zugangsdaten</h4>
+            <p className="text-xs text-zinc-300">
+              {loginComparison.added.length} neu, {loginComparison.changed.length} anders als hier, {loginComparison.same.length} gleich
+            </p>
+            {listedLogins.length > 0 && (
+              <ul tabIndex={0} aria-label="Neue und andere Zugangsdaten der Datei" className={`max-h-28 space-y-1.5 ${LIST_CLASSES}`}>
+                {listedLogins.map(({ login, isNew, detail }) => (
+                  <li key={login.id}>
+                    <div className="flex items-center gap-2 min-w-0">
+                      <span className="min-w-0 truncate font-medium text-zinc-200">{unambiguousText(login.name)}</span>
+                      <span className={`ml-auto shrink-0 text-[11px] ${isNew ? 'text-emerald-300' : 'text-amber-300'}`}>{isNew ? 'neu' : 'anders'}</span>
+                    </div>
+                    <p className="truncate text-[11px] text-zinc-500" title={detail}>{detail}</p>
+                  </li>
+                ))}
+              </ul>
+            )}
+          </section>
+        )}
+
+        {conflicts && (
+          <fieldset className="space-y-1.5">
+            <legend className="text-xs text-zinc-400 mb-1.5">{conflicts}, die hier anders sind:</legend>
+            {CONFLICT_CHOICES.map(({ value, label }) => (
+              <label key={value} className="flex items-center gap-2 text-xs text-zinc-300 cursor-pointer">
+                <input
+                  type="radio"
+                  name="backup-conflict"
+                  checked={onConflict === value}
+                  onChange={() => {
+                    setOnConflict(value);
+                    // It was for other hosts.
+                    setMayUseMyLogins(false);
+                  }}
+                  className="accent-blue-500"
+                />
+                {label}
+              </label>
+            ))}
+          </fieldset>
+        )}
+
+        {asking.length > 0 && (
+          <section className="p-3 rounded-xl bg-amber-500/10 border border-amber-500/30 space-y-2">
+            <label className="flex items-start gap-2 cursor-pointer select-none">
+              <input
+                type="checkbox"
+                checked={mayUseMyLogins}
+                onChange={(e) => setMayUseMyLogins(e.target.checked)}
+                className="mt-0.5 accent-blue-500"
+              />
+              <span className="space-y-1 text-xs text-zinc-300">
+                <span className="block font-semibold text-amber-300">
+                  {asking.length === 1 ? 'Dieser Host darf' : `Diese ${asking.length} Hosts dürfen`} meine Zugangsdaten benutzen
+                </span>
+                {asking.some(({ isReceiver }) => isReceiver) && (
+                  <span className="block">
+                    {sendsPassword ? 'Dein Passwort geht dann auch an' : 'Wayterm meldet sich damit auch an bei'}{' '}
+                    {sendsPassword
+                      ? (asking.length === 1 ? 'diese Adresse' : 'diese Adressen')
+                      : (asking.length === 1 ? 'dieser Adresse' : 'diesen Adressen')}, auf dem Weg, der dabeisteht. Sonst{' '}
+                    {asking.length === 1 ? 'bekommt der Host' : 'bekommen die Hosts'} eigene Daten.
+                  </span>
+                )}
+                {asking.some(({ isBehind }) => isBehind) && (
+                  <span className="block">
+                    Die Datei ändert einen Jump-Host, über den {sendsPassword ? 'dein Passwort zu den Hosts dahinter geht' : 'du zu den Hosts dahinter kommst'}.
+                    Sonst behält er Adresse, Weg und Anmeldung von hier.
+                  </span>
+                )}
+                <span className="block">Kreuze das nur an, wenn du alle Adressen kennst.</span>
+              </span>
+            </label>
+            <AskingList asking={asking} logins={logins} />
+          </section>
+        )}
 
         {preview.hasSecrets && (
           <div className="space-y-1.5">
@@ -223,7 +321,7 @@ export const BackupImport: React.FC<BackupImportProps> = ({ preview, hosts, erro
               inputRef={passwordRef}
             />
             <p id={passwordHintId} className="text-[11px] text-zinc-500">
-              Damit übernimmst du auch die Passwörter der Hosts. Hat ein Host hier schon eins, bleibt deins. Lass das Feld leer, um sie wegzulassen.
+              Damit übernimmst du auch die Passwörter. Wo hier schon eins gespeichert ist, bleibt deins. Lass das Feld leer, um sie wegzulassen.
             </p>
           </div>
         )}

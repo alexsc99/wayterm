@@ -33,8 +33,10 @@ export function keyTestHost(host: SSHHost, keyPath: string): SSHHost {
   const isKeyOfHost = isSameKeyFile(host.keyPath, keyPath);
   return {
     ...host,
-    // A passphrase is saved to the host with this id, where it must not replace the one of another key.
-    id: host.passphrase && !isKeyOfHost ? `${host.id}:key-test` : host.id,
+    // A passphrase is saved to the host with this id, where it must not replace the one of another key. With a login it
+    // would even get to other hosts.
+    id: (host.passphrase || host.loginId) && !isKeyOfHost ? `${host.id}:key-test` : host.id,
+    loginId: undefined,
     authType: 'key',
     onlyOwnKey: true,
     password: undefined,
@@ -43,9 +45,13 @@ export function keyTestHost(host: SSHHost, keyPath: string): SSHHost {
   };
 }
 
-/** `host` with the key as its login. The password stays, it is there for `sudo` as well. `passphrase`: opens the key. */
+/**
+ * `host` with the key as its login. The password stays, it is there for `sudo` as well. `passphrase`: opens the key. The
+ * key is only on this one server, so the host does not share the login of others any more.
+ */
 export const hostWithKey = (host: SSHHost, keyPath: string, passphrase?: string): SSHHost => ({
   ...host,
+  loginId: undefined,
   authType: 'key',
   keyPath,
   passphrase: isSameKeyFile(host.keyPath, keyPath) || host.passphrase === passphrase ? host.passphrase : undefined,

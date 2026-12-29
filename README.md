@@ -18,12 +18,14 @@ Ob eine Datei unverändert ist, zeigt der Vergleich mit `SHA256SUMS.txt` aus dem
 
 ## Funktionen
 
+- **Dashboard (Startseite):** je Host eine Karte mit CPU, RAM, vollster Festplatte, Laufzeit und Status, ohne ein Terminal zu öffnen. Wayterm meldet sich dafür mit den gespeicherten Zugangsdaten selbst an und fragt alle 15 Sekunden nach, solange die Seite zu sehen ist. Fragen stellt es dabei nie: Fehlt ein Passwort, ist ein Host-Schlüssel nicht bestätigt oder braucht die Anmeldung einen Code, steht dort „Anmeldung nötig“, und ein Klick auf die Karte führt zur Anmeldung. Eine abgelehnte Anmeldung wird erst wiederholt, wenn sich am Zugang etwas ändert oder du aktualisierst. Ein Klick zeigt sonst den Server-Überblick daneben.
 - **Terminals:** lokale Shell, SSH und serielle Verbindungen in Tabs, Split-Ansicht mit zwei, drei oder vier Bereichen (⌘D / ⌘⇧D / ⌘⌥G, Bereiche tauschen, Trenner per Doppelklick zurücksetzen), Suche, Befehlspalette (⌘⇧P)
 - **Eigene Fenster:** Einen Tab oder die Kopfzeile eines geteilten Bereichs aus dem Fenster ziehen, und das Terminal bekommt dort ein eigenes Fenster (auch ⌘⇧N oder der Knopf in der Werkzeugleiste). Die Sitzung läuft dabei ohne Unterbrechung weiter. Schließt du das eigene Fenster, kommt der Tab ins Hauptfenster zurück; ⌘W beendet die Sitzung wie sonst auch. Die eigenen Fenster gehören zum Hauptfenster und enden mit ihm, vorher fragt Wayterm nach. Nach einem Neustart liegen alle Tabs wieder im Hauptfenster.
 - **Tab-Gruppen:** offene Tabs samt Aufteilung unter einem Namen speichern und später alle zusammen wieder öffnen
 - **Hosts:** in Ordnern, nach Namen sortiert, mit Farben und Favoriten. Karten lassen sich mit der Maus in einen Ordner ziehen, mehrere auf einmal nach ⌘-Klick (auf Windows Strg-Klick). Je Host ein Startbefehl (z. B. `tmux new -A -s main`). Produktivserver sind überall rot markiert, und mehrzeiliges Einfügen fragt dort immer nach.
-- **Sammelbefehl:** einen Befehl oder ein Snippet auf vielen Servern gleichzeitig ausführen, mit Ergebnis je Host
-- **Server-Überblick:** Auslastung, Festplatten, Prozesse sowie Docker- und Podman-Container (starten, stoppen, Logs) neben dem Terminal. Auf dem Server muss dafür nichts installiert werden. CPU, Arbeitsspeicher und Benutzer stehen auch in der Statusleiste, ohne SSH-Tab die Werte des Macs. Für die Werte eines Servers meldet sich Wayterm dort ein zweites Mal an; das lässt sich in den Terminal-Einstellungen abschalten.
+- **Zugangsdaten:** einen Benutzer mit Passwort oder Schlüssel einmal speichern und beliebig vielen Hosts zuweisen, auch mehreren auf einmal. Änderst du dort das Passwort, gilt es für alle. Ein Eintrag kann Standard für neue Hosts sein, und jeder Host kann weiter eigene Daten haben. Damit ein falsches gemeinsames Passwort kein Konto sperrt, probiert Wayterm es zuerst bei einem Server und erst danach bei den anderen. Lehnen zwei nacheinander es ab, geht es von selbst nirgends mehr hin, und Wayterm fragt dich.
+- **Sammelbefehl:** einen Befehl oder ein Snippet auf vielen Servern gleichzeitig ausführen, mit Ergebnis je Host. Vierzehn fertige Befehle sind dabei, zum Beispiel für verfügbare Updates, nötige Neustarts oder Fehler im Log; sie zeigen nur etwas an und ändern nichts.
+- **Server-Überblick:** Auslastung, Festplatten, Prozesse sowie Docker- und Podman-Container (starten, stoppen, Logs) neben dem Terminal und dem Dashboard. Auf dem Server muss dafür nichts installiert werden. CPU, Arbeitsspeicher und Benutzer stehen auch in der Statusleiste, ohne SSH-Tab die Werte des Macs. Für die Werte eines Servers meldet sich Wayterm dort ein zweites Mal an; das lässt sich in den Terminal-Einstellungen abschalten.
 - **Eingabe:** macOS-Textnavigation (⌘←/⌘→ Zeilenanfang/-ende, ⌘⌫ Zeile löschen, ⌥←/⌥→ Wortsprung), Befehlseditor mit Verlauf pro Host (⌘E, Senden mit ⌘↵), Snippets mit Platzhaltern (`{{name}}`, `{{name:standard}}`), gespeichertes SSH-Passwort senden (⌘⌥P), Broadcast-Eingabe an frei wählbare Sitzungen
 - **Shell-Integration** (OSC 7/133; lokal für zsh, bash und fish automatisch, für SSH-Hosts per Host-Einstellung): Befehlsmarken mit Exit-Status am Rand, zum vorherigen/nächsten Prompt springen (⌘↑/⌘↓), Ausgabe des letzten Befehls kopieren (⌘⇧A), Benachrichtigung, wenn lange Befehle im Hintergrund enden, SFTP und „Duplizieren“ im aktuellen Verzeichnis. Für SSH startet Wayterm die Shell über einen Exec-Kanal mit temporären Startdateien; auf dem Server bleibt nichts zurück, die Begrüßung (MOTD) entfällt dabei.
 - **Kopieren beim Markieren:** Markierter Text landet sofort in der Zwischenablage (abschaltbar in den Terminal-Einstellungen). Das gilt auch für Text, den tmux und ähnliche Programme nach dem Markieren mit der Maus selbst kopieren. Fängt ein Programm die Maus ab, ohne zu kopieren, hilft beim Markieren die gedrückte ⌥-Taste, auf Windows Umschalt.
@@ -36,7 +38,7 @@ Ob eine Datei unverändert ist, zeigt der Vergleich mit `SHA256SUMS.txt` aus dem
 - **Dateien:** SFTP-Explorer mit SCP-Fallback, Mehrfachauswahl, Sortieren und Filtern, Warteschlange für Übertragungen, Zugriffsrechte ändern, Drag & Drop auch in den Finder, Editor für Remote-Dateien, Pfadzeile zum direkten Eintippen des Zielverzeichnisses (lokal und remote, z. B. `/opt` oder `~/logs`)
 - **Schlüssel:** Verwaltung der Schlüssel in `~/.ssh` (OpenSSH und PuTTY-PPK erkennen, Schlüssel erzeugen, öffentlichen Schlüssel auf einen Server bringen und die Anmeldung damit testen)
 - **Sitzungsprotokoll** in Dateien (optional, Einstellung im Terminal)
-- **Sicherung:** Hosts, Ordner, Snippets, Tab-Gruppen und Einstellungen als Datei sichern und übernehmen. Passwörter sind nur dabei, wenn du ein Sicherungs-Passwort festlegst, und dann verschlüsselt.
+- **Sicherung:** Hosts, Zugangsdaten, Ordner, Snippets, Tab-Gruppen und Einstellungen als Datei sichern und übernehmen. Passwörter sind nur dabei, wenn du ein Sicherungs-Passwort festlegst, und dann verschlüsselt.
 - Import von Hosts aus `~/.ssh/config`, samt ProxyJump und ProxyCommand
 
 Gespeicherte Passwörter werden mit dem Schlüsselbund von macOS oder der Datenschutz-Schnittstelle von Windows (DPAPI) verschlüsselt (Electron `safeStorage`).
@@ -79,7 +81,7 @@ Die App ist nicht notarisiert; auf anderen Macs warnt Gatekeeper beim ersten Sta
 Version in `package.json` und `package-lock.json` erhöhen, den Text des Releases nach `.github/releases/v<Version>.md` schreiben, committen und einen Tag pushen:
 
 ```sh
-git tag v1.15.0 && git push origin v1.15.0
+git tag v1.17.0 && git push origin v1.17.0
 ```
 
 GitHub baut dann beide Versionen auf eigenen Rechnern und prüft sie (`.github/workflows/release.yml`). Das Release erscheint, sobald die Windows-Version fertig ist. Die Mac-Version kommt automatisch dazu, bis dahin steht ein Hinweis im Text des Releases.
@@ -90,7 +92,7 @@ Auf GitHub laufen die meisten Tests unter Linux und entscheiden über das Releas
 
 ## Daten
 
-Hosts, Host-Keys und Einstellungen liegen unter `~/Library/Application Support/putty-plus`, auf Windows unter `%APPDATA%\putty-plus`. Der Ordner trägt noch den Namen aus der Zeit vor der Umbenennung in Wayterm. Der interne App-Name ist absichtlich festgehalten (`electron/main.ts`), weil sich daran auch der Schlüsselbund-Eintrag `putty-plus Safe Storage` orientiert, der die gespeicherten Passwörter schützt.
+Hosts, Zugangsdaten, Host-Keys und Einstellungen liegen unter `~/Library/Application Support/putty-plus`, auf Windows unter `%APPDATA%\putty-plus`. Der Ordner trägt noch den Namen aus der Zeit vor der Umbenennung in Wayterm. Der interne App-Name ist absichtlich festgehalten (`electron/main.ts`), weil sich daran auch der Schlüsselbund-Eintrag `putty-plus Safe Storage` orientiert, der die gespeicherten Passwörter schützt.
 
 Dort liegen außerdem die Startdateien der lokalen Shell-Integration (`shell-integration/`) und beim Beenden der Terminal-Inhalt offener Tabs (`scrollback/`, nur für den Besitzer lesbar, wird beim nächsten Start eingelesen und gelöscht). Der gespeicherte Inhalt kann Geheimnisse enthalten; die Option lässt sich in den Terminal-Einstellungen abschalten.
 

@@ -9,8 +9,11 @@ export interface FakeAgent {
   stop: () => void;
 }
 
-/** ssh-agent on `socketPath` that holds these private keys; with `null` it accepts connections and never answers. */
-export async function startFakeAgent(socketPath: string, keys: ParsedKey[] | null): Promise<FakeAgent> {
+/**
+ * ssh-agent on `socketPath` that holds these private keys; with `null` it accepts connections and never answers. `confirmed`:
+ * it signs only after that, like one that asks the user every time.
+ */
+export async function startFakeAgent(socketPath: string, keys: ParsedKey[] | null, confirmed?: Promise<void>): Promise<FakeAgent> {
   const sockets = new Set<net.Socket>();
   const agent: FakeAgent = {
     connections: 0,
@@ -27,7 +30,8 @@ export async function startFakeAgent(socketPath: string, keys: ParsedKey[] | nul
     if (!keys) return;
     const protocol = new AgentProtocol(false);
     protocol.on('identities', (request) => protocol.getIdentitiesReply(request, keys));
-    protocol.on('sign', (request, publicKey, data, { hash }) => {
+    protocol.on('sign', async (request, publicKey, data, { hash }) => {
+      if (confirmed) await confirmed;
       const key = keys.find((candidate) => candidate.getPublicSSH().equals(publicKey.getPublicSSH()));
       if (key) protocol.signReply(request, key.sign(data, hash));
       else protocol.failureReply(request);

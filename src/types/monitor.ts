@@ -38,6 +38,17 @@ export interface ServerStatus extends SystemLoad {
   /** Those with the highest CPU load. */
   processes: ServerProcess[];
   takenAt: number;
+  /** The login needed the user, so another one would ask them again. */
+  neededUser?: boolean;
+}
+
+export interface StatusRequest {
+  /** Not asked for by the user: fails instead of asking them (`isLoginRequired`). */
+  automatic: boolean;
+  /** Known from an earlier run of the app, see `SSHConnectOptions`. */
+  neededUserBefore?: boolean;
+  /** Ends only the login; without it the usual times apply. */
+  loginTimeoutMs?: number;
 }
 
 export type ContainerEngine = 'docker' | 'podman';

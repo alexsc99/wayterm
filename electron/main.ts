@@ -4,7 +4,7 @@ import {
 } from 'electron';
 import path from 'path';
 import fs from 'fs';
-import { LoginReply } from '../src/types';
+import { LoginChange, LoginReply } from '../src/types';
 import { LOGIN_CANCELLED } from '../src/utils/credentials';
 import { SshLinks } from './services/SshLinks';
 import { LoginDialogs } from './services/LoginDialogs';
@@ -481,6 +481,12 @@ function isLoginReply(reply: unknown): reply is LoginReply {
   return Array.isArray(answers) && answers.every((answer) => typeof answer === 'string' && answer.length <= MAX_LOGIN_ANSWER_LENGTH);
 }
 
+/** Tunnels of the hosts that use it take over the changed login, those that wait try it at once. */
+function loginSaved<T extends LoginChange & { affected: string[] }>({ affected, ...change }: T): Omit<T, 'affected'> {
+  for (const id of affected) tunnelService.hostSaved(id);
+  return change;
+}
+
 function registerIpcHandlers() {
   // Hosts
   ipcMain.handle('hosts:get', () => hostStore.getHosts());
@@ -504,6 +510,22 @@ function registerIpcHandlers() {
     return hosts;
   });
   ipcMain.handle('hosts:importSshConfig', () => hostStore.getSSHConfigHosts());
+
+  // Logins that several hosts share
+  ipcMain.handle('logins:get', () => hostStore.getLogins());
+  ipcMain.handle('logins:save', (_, edit) => loginSaved(hostStore.saveLogin(edit)));
+  ipcMain.handle('logins:saveSecret', (_, { typedAt, ...secret }) => {
+    const { username, authType, secret: password } = secret;
+    const isProven = authType !== 'password' || sshLinks.isPasswordProven({ username, password }, typedAt);
+    return isProven ? loginSaved(hostStore.saveLoginSecret(secret)) : { logins: hostStore.getLogins(), hosts: hostStore.getHosts(), isUnproven: true };
+  });
+  ipcMain.handle('logins:isWrong', (_, id) => {
+    const login = hostStore.getLoginsWithSecrets().find((other) => other.id === id);
+    return login?.authType === 'password' && sshLinks.isWrongPassword({ username: login.username, password: login.secret });
+  });
+  // The hosts go on with the same data, so no connection has to know.
+  ipcMain.handle('logins:delete', (_, id) => hostStore.deleteLogin(id));
+  ipcMain.handle('logins:losses', (_, { loginId, hostIds }) => hostStore.assignmentLosses(loginId, hostIds));
 
   // Backup of hosts and settings
   ipcMain.handle('backup:export', (event, options) => {
@@ -538,12 +560,17 @@ function registerIpcHandlers() {
     cancellable(runId, (signal) => deployKey(remoteCommands, host, publicKey, signal)));
 
   // Servers without a terminal
+  ipcMain.handle('ssh:loginProof', (_, host) => ({ count: sshLinks.countLogins(host), isConnected: remoteCommands.isConnected(host) }));
   ipcMain.handle('ssh:testLogin', (_, { host, runId }) => cancellable(runId, (signal) => remoteCommands.testLogin(host, { signal })));
-  ipcMain.handle('command:run', (_, { host, request: { runId, command, timeoutMs } }) =>
-    cancellable(runId, (signal) => remoteCommands.run(host, command, { signal, timeoutMs })));
+  ipcMain.handle('command:run', (_, { host, request: { runId, command, timeoutMs, isOneOfMany } }) =>
+    cancellable(runId, (signal) => remoteCommands.run(host, command, { signal, timeoutMs, isOneOfMany: isOneOfMany === true })));
   ipcMain.on('command:cancel', (_, runId) => runningCommands.get(runId)?.abort(new Error(LOGIN_CANCELLED)));
   ipcMain.handle('monitor:load', (_, host) => serverMonitor.load(host));
-  ipcMain.handle('monitor:status', (_, { host, options }) => serverMonitor.status(host, { automatic: options?.automatic === true }));
+  ipcMain.handle('monitor:status', (_, { host, options }) => serverMonitor.status(host, {
+    automatic: options?.automatic === true,
+    neededUserBefore: options?.neededUserBefore === true,
+    loginTimeoutMs: typeof options?.loginTimeoutMs === 'number' ? options.loginTimeoutMs : undefined,
+  }));
   ipcMain.handle('monitor:containers', (_, { host, options }) => serverMonitor.containers(host, { automatic: options?.automatic === true }));
   ipcMain.handle('monitor:containerLogs', (_, { host, engine, containerId, lines }) => serverMonitor.containerLogs(host, engine, containerId, lines));
   ipcMain.handle('monitor:containerAction', (_, { host, engine, containerId, action }) => serverMonitor.containerAction(host, engine, containerId, action));
@@ -574,6 +601,7 @@ function registerIpcHandlers() {
       cwd: typeof options?.cwd === 'string' ? options.cwd : undefined,
       automatic,
       neededUserBefore: options?.neededUserBefore === true,
+      isOneOfMany: options?.isOneOfMany === true,
     });
     const tunnelNotice = tunnelService.startWithTerminal(host, link, automatic);
     return { ...result, notice: [result.notice, tunnelNotice].filter(Boolean).join(' ') || undefined };
@@ -877,9 +905,9 @@ if (app) {
       hostKeyVerifier: new HostKeyVerifier(() => terminalWindows.focused() ?? win),
       resolveHosts,
       dialogs: loginDialogs,
-      onLogin: () => {
+      onLogin: (isReleased) => {
         tunnelService.retryWaiting();
-        sendToWindow('login:succeeded');
+        sendToWindow('login:succeeded', isReleased);
       },
     });
     tunnelService = new TunnelService(sshLinks, resolveHosts, (tunnels) => {

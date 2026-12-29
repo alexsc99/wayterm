@@ -6,13 +6,15 @@ import {
   TransferProgressEvent,
   SerialConfig,
   LoginDialogState,
+  LoginEdit,
   LoginReply,
+  LoginSecret,
   TunnelState,
   WindowAppearance,
 } from '../src/types';
 import type { BackupApplyOptions, BackupExportOptions } from '../src/types/backup';
 import type { HostCommandRequest } from '../src/types/hostCommand';
-import type { ContainerAction, ContainerEngine } from '../src/types/monitor';
+import type { ContainerAction, ContainerEngine, StatusRequest } from '../src/types/monitor';
 
 /** Electron puts the name of the channel in front of the message of every error, which is of no use to anybody. */
 const invoke = async (channel: string, ...args: unknown[]): ReturnType<typeof ipcRenderer.invoke> => {
@@ -43,6 +45,14 @@ contextBridge.exposeInMainWorld('electronAPI', {
   saveHosts: (hosts: SSHHost[]) => invoke('hosts:saveMany', hosts),
   deleteHost: (id: string) => invoke('hosts:delete', id),
   getSSHConfigHosts: () => invoke('hosts:importSshConfig'),
+
+  // Logins that several hosts share
+  getLogins: () => invoke('logins:get'),
+  saveLogin: (edit: LoginEdit) => invoke('logins:save', edit),
+  saveLoginSecret: (secret: LoginSecret & { typedAt: number }) => invoke('logins:saveSecret', secret),
+  deleteLogin: (id: string) => invoke('logins:delete', id),
+  isLoginWrong: (id: string) => invoke('logins:isWrong', id),
+  getAssignmentLosses: (loginId: string, hostIds: string[]) => invoke('logins:losses', { loginId, hostIds }),
 
   // Backup of hosts and settings
   exportBackup: (options: BackupExportOptions) => invoke('backup:export', options),
@@ -90,10 +100,11 @@ contextBridge.exposeInMainWorld('electronAPI', {
 
   // Servers without a terminal
   testLogin: (host: SSHHost, runId: string) => invoke('ssh:testLogin', { host, runId }),
+  getLoginProof: (host: SSHHost) => invoke('ssh:loginProof', host),
   runHostCommand: (host: SSHHost, request: HostCommandRequest) => invoke('command:run', { host, request }),
   cancelHostCommand: (runId: string) => ipcRenderer.send('command:cancel', runId),
   getServerLoad: (host: SSHHost) => invoke('monitor:load', host),
-  getServerStatus: (host: SSHHost, options: { automatic: boolean }) => invoke('monitor:status', { host, options }),
+  getServerStatus: (host: SSHHost, options: StatusRequest) => invoke('monitor:status', { host, options }),
   listContainers: (host: SSHHost, options: { automatic: boolean }) => invoke('monitor:containers', { host, options }),
   getContainerLogs: (host: SSHHost, engine: ContainerEngine, containerId: string, lines: number) =>
     invoke('monitor:containerLogs', { host, engine, containerId, lines }),
@@ -105,7 +116,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
     subscribe('login:dialogs', callback),
   answerLogin: (id: number, step: number, reply: LoginReply) =>
     ipcRenderer.send('login:answer', { id, step, reply }),
-  onLoginSucceeded: (callback: () => void) => subscribe('login:succeeded', callback),
+  onLoginSucceeded: (callback: (isReleased: boolean) => void) => subscribe('login:succeeded', callback),
 
   // Port forwards
   listTunnels: () => invoke('tunnels:list'),

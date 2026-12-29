@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import type { SSHHost } from '../src/types';
+import type { SavedLogin, SSHHost } from '../src/types';
 import type { SecretRequest } from '../src/utils/credentials';
 import { pickDialog, SecretRequests } from '../src/utils/loginDialogs';
 
@@ -64,5 +64,85 @@ describe('SecretRequests', () => {
     // The server has refused the password just after the tab was closed.
     expect(await requests.ask(passwordOf(), tabs[1].signal)).toBeNull();
     expect(shown()).toEqual([]);
+  });
+
+  describe('about a login that hosts share', () => {
+    const login: SavedLogin = { id: 'L', name: 'Web', username: 'anna', authType: 'password', hasSecret: true, createdAt: 0 };
+    const about = (id: string, changes: Partial<SecretRequest> = {}): SecretRequest =>
+      ({ ...passwordOf({ id, hostname: `${id}.example`, loginId: 'L', password: 'alt' }), login, storedSecret: 'alt', ...changes });
+    const saved = (id: string, changes: Partial<SSHHost> = {}): SSHHost => ({ ...about(id).host, ...changes });
+    const ids = (questions: { request: SecretRequest }[]): string[] => questions.map(({ request }) => request.host.id);
+
+    it('wait while an answer for one of them is being tried, however many connections do that', async () => {
+      const { requests, shown } = create();
+      const answers = [requests.ask(about('a')), requests.ask(about('b')), requests.ask(passwordOf({ id: 'c', hostname: 'c.example' }))];
+      requests.answer(shown()[0].id, { secret: 'neu', save: false });
+      const releases = [requests.hold('L'), requests.hold('L')];
+      expect(ids(shown())).toEqual(['c']);
+      releases[0]();
+      expect(ids(shown())).toEqual(['c']);
+      releases[1]();
+      expect(ids(shown())).toEqual(['b', 'c']);
+      expect(await answers[0]).toEqual({ secret: 'neu', save: false });
+    });
+
+    it('do not wait for a server that takes long to judge the answer', () => {
+      vi.useFakeTimers();
+      const { requests, shown } = create();
+      void requests.ask(about('b'));
+      const releases = [requests.hold('L'), requests.hold('L')];
+      releases[0]();
+      releases[0]();
+      vi.advanceTimersByTime(7999);
+      expect(ids(shown())).toEqual([]);
+      vi.advanceTimersByTime(1);
+      expect(ids(shown())).toEqual(['b']);
+      // It has been released already, and this must not end what somebody else holds.
+      requests.hold('L');
+      releases[1]();
+      expect(ids(shown())).toEqual([]);
+      vi.useRealTimers();
+    });
+
+    it('come first if the user has mistyped something', () => {
+      const { requests, shown } = create();
+      void requests.ask(about('a'));
+      void requests.ask(about('b', { isRepeated: true }));
+      expect(ids(shown())).toEqual(['b', 'a']);
+    });
+
+    it('are answered by what was saved, but not by anything else that is', async () => {
+      const { requests, shown } = create();
+      const answer = requests.ask(about('a'));
+      requests.hostsChanged([saved('a', { favorite: true }), saved('b', { password: 'neu' })]);
+      requests.hostsChanged([saved('a', { password: 'neu', loginId: 'M' })]);
+      requests.hostsChanged([saved('a', { password: undefined })]);
+      expect(ids(shown())).toEqual(['a']);
+      requests.hostsChanged([saved('a', { password: 'neu' })]);
+      expect(await answer).toBe('stored');
+    });
+
+    it('are answered if a password was held back and is right after all', async () => {
+      const { requests, shown } = create();
+      const answers = [requests.ask(about('a', { isHeldBack: true })), requests.ask(about('b')), requests.ask(about('c', { isHeldBack: true }))];
+      requests.hostsChanged([saved('a'), saved('b')], 'M');
+      expect(ids(shown())).toEqual(['a', 'b', 'c']);
+      requests.hostsChanged([saved('a'), saved('b')], 'L');
+      expect(await answers[0]).toBe('stored');
+      requests.loginReleased();
+      expect(await answers[2]).toBe('stored');
+      expect(ids(shown())).toEqual(['b']);
+    });
+
+    it('stay as they are once the user has begun to type', async () => {
+      const { requests, shown } = create();
+      const answer = requests.ask(about('a', { isHeldBack: true }));
+      requests.touch(shown()[0].id);
+      requests.loginReleased();
+      requests.hostsChanged([saved('a', { password: 'neu' })], 'L');
+      expect(ids(shown())).toEqual(['a']);
+      requests.answer(shown()[0].id, { secret: 'getippt', save: 'login' });
+      expect(await answer).toEqual({ secret: 'getippt', save: 'login' });
+    });
   });
 });

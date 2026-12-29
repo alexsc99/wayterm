@@ -2,13 +2,14 @@ import { Client, ServerHostKeyAlgorithm } from 'ssh2';
 import net from 'net';
 import { Duplex } from 'stream';
 import { SSHHost } from '../../src/types';
-import { describeHost, LOGIN_REQUIRED, withServerText } from '../../src/utils/credentials';
+import { describeHost, LOGIN_REQUIRED, MAX_JUMP_HOPS, withServerText } from '../../src/utils/credentials';
 import { HostKeyVerifier } from './HostKeyVerifier';
 import { LoginKeys } from './keyLogin';
 import { loginEnvironment } from './loginEnvironment';
 import { startProxyCommand } from './proxyCommand';
 import { plain } from './serverText';
 import { ForwardedAgent } from './sshAgent';
+import type { ReportVerdict } from './SharedPasswords';
 import { LOGIN_TIMING, LoginOutcome, LoginUser, SshLogin } from './SshLogin';
 
 /** TCP connect (direct or through a jump host) must succeed within this time. */
@@ -17,7 +18,6 @@ const TCP_CONNECT_TIMEOUT_MS = 20000;
 const HANDSHAKE_TIMEOUT_MS = 30000;
 /** A closed connection has this long to say goodbye. */
 const CLOSE_GRACE_MS = 1000;
-const MAX_JUMP_HOPS = 5;
 
 export const CONNECTION_TIMING = {
   ...LOGIN_TIMING,
@@ -195,6 +195,9 @@ interface AuthenticateOptions<T> {
   /** How the last login went. */
   formerOutcome?: LoginOutcome;
   automatic: boolean;
+  /** Before the stored password is sent, see `SshLogin`. */
+  waitForTurn?: () => Promise<ReportVerdict | undefined>;
+  veto?: () => Error | undefined;
   /** For the terminals that will forward it. */
   agent?: ForwardedAgent;
   timing: typeof CONNECTION_TIMING;
@@ -237,7 +240,7 @@ export function authenticate<T>(host: SSHHost, sock: Duplex, options: Authentica
       if (isDone) return;
       isDone = hasEnded = true;
       clearTimeout(timer);
-      login.end();
+      login.end(error);
       closeClient(client, sock);
       reject(error);
     };

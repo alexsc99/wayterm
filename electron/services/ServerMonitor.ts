@@ -1,6 +1,6 @@
 import crypto from 'crypto';
 import type { SSHHost } from '../../src/types';
-import type { ContainerAction, ContainerEngine, ContainerList, ServerStatus, SystemLoad } from '../../src/types/monitor';
+import type { ContainerAction, ContainerEngine, ContainerList, ServerStatus, StatusRequest, SystemLoad } from '../../src/types/monitor';
 import {
   CpuSample, describeEngineError, ENGINE_NAMES, isContainerId, plainLog, readContainers, readCpu, readLoad, readStatus, Sections,
   SERVER_UNSUPPORTED, serverKey, splitSections,
@@ -42,6 +42,12 @@ interface KnownServer {
 interface Answer {
   sections: Sections;
   isTimedOut: boolean;
+  neededUser?: boolean;
+}
+
+interface Question extends Partial<StatusRequest> {
+  /** For the answer, without the login. */
+  timeoutMs: number;
 }
 
 /** The values become part of a command, and they come from another process. */
@@ -66,10 +72,10 @@ export class ServerMonitor {
     return server.loading;
   }
 
-  async status(host: SSHHost, { automatic }: { automatic: boolean }): Promise<ServerStatus> {
+  async status(host: SSHHost, request: StatusRequest): Promise<ServerStatus> {
     const server = this.serverOf(host);
     const isLocalOnly = server.localDisksUntil !== undefined && Date.now() < server.localDisksUntil;
-    const { sections, isTimedOut } = await this.ask(host, statusScript(isLocalOnly), { automatic, timeoutMs: STATUS_TIMEOUT_MS });
+    const { sections, isTimedOut, neededUser } = await this.ask(host, statusScript(isLocalOnly), { ...request, timeoutMs: STATUS_TIMEOUT_MS });
     // The disks come last. If only they are missing, everything else is still worth showing.
     if (isTimedOut && !sections.has('disks')) throw new Error(NO_ANSWER);
     const takenAt = Date.now();
@@ -77,7 +83,8 @@ export class ServerMonitor {
     const { percent, sample } = readCpu(sections);
     if (sample) server.sample = { ...sample, takenAt };
     server.load = { ...readLoad(sections, percent, host.username), takenAt };
-    return readStatus(sections, percent, { user: host.username, hostname: host.hostname }, takenAt);
+    const status = readStatus(sections, percent, { user: host.username, hostname: host.hostname }, takenAt);
+    return neededUser ? { ...status, neededUser } : status;
   }
 
   async containers(host: SSHHost, { automatic }: { automatic: boolean }): Promise<ContainerList> {
@@ -127,16 +134,20 @@ export class ServerMonitor {
     return readLoad(sections, percent, host.username);
   }
 
-  private async ask(host: SSHHost, script: string, { automatic = false, timeoutMs }: { automatic?: boolean; timeoutMs: number }): Promise<Answer> {
+  private async ask(host: SSHHost, script: string, { automatic = false, neededUserBefore, loginTimeoutMs, timeoutMs }: Question): Promise<Answer> {
     if (automatic) requireWatcher();
     const token = `wayterm-${crypto.randomBytes(8).toString('hex')}`;
-    const { stdout, isTimedOut } = await this.commands.runScript(host, wrapScript(token, script, this.extraPath), { automatic, timeoutMs })
+    const login = new AbortController();
+    const timer = loginTimeoutMs === undefined ? undefined : setTimeout(() => login.abort(new Error(NO_ANSWER)), loginTimeoutMs);
+    const { stdout, isTimedOut, neededUser } = await this.commands
+      .runScript(host, wrapScript(token, script, this.extraPath), { automatic, neededUserBefore, loginSignal: login.signal, timeoutMs })
       .catch((error: Error) => {
         throw error.message === NO_COMMANDS ? new Error(SERVER_UNSUPPORTED) : error;
-      });
+      })
+      .finally(() => clearTimeout(timer));
     const sections = splitSections(stdout, token);
     if (sections.size === 0) throw new Error(isTimedOut ? NO_ANSWER : SERVER_UNSUPPORTED);
     if (!isTimedOut && !sections.has('end')) throw new Error('Der Server hat mitten in der Antwort aufgehört. Versuch es noch einmal.');
-    return { sections, isTimedOut };
+    return { sections, isTimedOut, neededUser };
   }
 }

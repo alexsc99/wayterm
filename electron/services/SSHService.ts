@@ -104,7 +104,7 @@ export class SSHService {
     cols: number,
     rows: number,
     window: BrowserWindow,
-    { cwd, automatic, neededUserBefore }: SSHConnectOptions = {}
+    { cwd, automatic, neededUserBefore, isOneOfMany }: SSHConnectOptions = {}
   ): Promise<SSHConnectResult & { link: SshLink }> {
     this.disconnect(sessionId);
 
@@ -131,6 +131,7 @@ export class SSHService {
         {
           automatic,
           neededUserBefore,
+          isOneOfMany,
           signal: controller.signal,
           onHint: (text) => {
             if (windowAlive()) window.webContents.send('ssh:hint', { sessionId, text });

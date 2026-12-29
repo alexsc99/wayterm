@@ -17,6 +17,10 @@ const CONNECTION_LOST = 'Die Verbindung wurde getrennt.';
 export interface RemoteCommandOptions {
   /** Not asked for by the user: fails instead of asking them (`isLoginRequired`). */
   automatic?: boolean;
+  /** Known from an earlier run of the app: some login on the way needed the user. */
+  neededUserBefore?: boolean;
+  /** Started together with the same on other servers, see `ConnectOptions`. */
+  isOneOfMany?: boolean;
   signal?: AbortSignal;
   /** Cancels only the login. What has begun on the server goes on. */
   loginSignal?: AbortSignal;
@@ -36,6 +40,8 @@ interface HeldLink {
   lost: Set<() => void>;
   idleTimer?: NodeJS.Timeout;
 }
+
+type LoginOptions = Pick<RemoteCommandOptions, 'automatic' | 'neededUserBefore' | 'isOneOfMany' | 'signal'>;
 
 /** A login for the first of the commands that need it. */
 interface PendingLogin extends Pick<RemoteCommandOptions, 'automatic' | 'signal'> {
@@ -65,9 +71,9 @@ export class RemoteCommands {
 
   /** Runs `command` in the login shell of the user, like `ssh host command`. */
   async run(host: SSHHost, command: string, options: RemoteCommandOptions = {}): Promise<HostCommandResult> {
-    const { automatic, loginSignal } = options;
+    const { automatic, neededUserBefore, isOneOfMany, loginSignal } = options;
     const signals = [options.signal, loginSignal].filter((signal) => signal !== undefined);
-    const login = { automatic, signal: signals.length > 0 ? AbortSignal.any(signals) : undefined };
+    const login: LoginOptions = { automatic, neededUserBefore, isOneOfMany, signal: signals.length > 0 ? AbortSignal.any(signals) : undefined };
     const held = await this.hold(host, login);
     held.running++;
     clearTimeout(held.idleTimer);
@@ -95,7 +101,7 @@ export class RemoteCommands {
       });
       // Perhaps the connection is dead without anybody having noticed, e.g. because the Mac was asleep.
       if (result.isTimedOut) this.release(held);
-      return result;
+      return held.link.neededUser ? { ...result, neededUser: true } : result;
     } finally {
       held.running--;
       this.releaseLater(held);
@@ -126,13 +132,18 @@ export class RemoteCommands {
     }
   }
 
+  /** Whether a connection is kept that was made with just the passwords and passphrases of `host`: the next command does not log in. */
+  isConnected(host: SSHHost): boolean {
+    return this.held.has(this.keyOf(host));
+  }
+
   private keyOf(host: SSHHost): string {
     const { password, passphrase, jumpSecrets } = host;
     const secrets = crypto.createHmac('sha256', this.salt).update(JSON.stringify([password, passphrase, jumpSecrets]));
     return `${this.links.identity(host)}:${secrets.digest('hex')}`;
   }
 
-  private async hold(host: SSHHost, { automatic, signal }: Pick<RemoteCommandOptions, 'automatic' | 'signal'>): Promise<HeldLink> {
+  private async hold(host: SSHHost, { automatic, neededUserBefore, isOneOfMany, signal }: LoginOptions): Promise<HeldLink> {
     const key = this.keyOf(host);
     for (;;) {
       if (signal?.aborted) throw abortError(signal);
@@ -140,6 +151,7 @@ export class RemoteCommands {
       if (held) return held;
       const pending = this.connecting.get(key);
       if (!pending) break;
+      if (!automatic && !isOneOfMany) this.links.hurry(host);
       // Whoever comes second uses that connection. The same login again would only be one more failed attempt or one
       // more dialog, unless it has failed because nobody wanted it any more or because it was not to ask the user.
       await abortable<void>(signal, (resolve, reject) => {
@@ -151,7 +163,7 @@ export class RemoteCommands {
         return () => {};
       });
     }
-    const link = this.links.connect(host, { automatic, signal });
+    const link = this.links.connect(host, { automatic, neededUserBefore, isOneOfMany, signal });
     this.connecting.set(key, { link, automatic, signal });
     try {
       const held: HeldLink = { hostId: host.id, link: await link, running: 0, lost: new Set() };

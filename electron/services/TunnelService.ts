@@ -1,6 +1,6 @@
 import { PortForward, SSHHost, TunnelForwardState, TunnelState } from '../../src/types';
 import {
-  isAuthError, isHostKeyError, isLoginCancelled, isLoginRejected, isLoginRequired, LOGIN_CANCELLED, serverAddress,
+  isAuthError, isHostKeyError, isLoginCancelled, isLoginRejected, isLoginRequired, LOGIN_CANCELLED, serverAddress, withCurrentLogin,
 } from '../../src/utils/credentials';
 import { openForward } from './portForward';
 import { SshLink, SshLinks } from './SshLinks';
@@ -20,6 +20,8 @@ interface OpenForward {
 interface Tunnel {
   /** As saved, plus secrets that the user has typed without saving them. */
   host: SSHHost;
+  /** Without those. */
+  saved: SSHHost;
   status: TunnelState['status'];
   message?: string;
   link: SshLink | null;
@@ -37,13 +39,22 @@ interface Tunnel {
 const isSameServer = (a: SSHHost, b: SSHHost): boolean =>
   serverAddress(a) === serverAddress(b) && a.jumpHostId === b.jumpHostId && a.proxyCommand === b.proxyCommand;
 
-/** `saved` with the first secrets found in `sources`. Typed ones are not saved, and must not reach another server. */
+/**
+ * `saved` with the first secrets found in `sources`. Typed ones are not saved, and must not reach another server. A copy
+ * with a login has the secret that this had at some time, which only the saved host knows for sure.
+ */
 function withSecrets(saved: SSHHost, ...sources: SSHHost[]): SSHHost {
-  const usable = sources.filter((source) => isSameServer(source, saved));
+  const usable = sources.filter((source) => isSameServer(source, saved) && (source === saved || !source.loginId));
+  const password = usable.find((source) => source.password)?.password;
+  // An old one of its own is of no use for a login with a password.
+  const needsNone = saved.loginId !== undefined && saved.authType === 'password';
+  const passphrase = needsNone ? undefined : usable.find((source) => source.passphrase)?.passphrase;
+  const isTyped = password !== saved.password || passphrase !== saved.passphrase;
   return {
     ...saved,
-    password: usable.find(({ password }) => password)?.password,
-    passphrase: usable.find(({ passphrase }) => passphrase)?.passphrase,
+    loginId: isTyped ? undefined : saved.loginId,
+    password,
+    passphrase,
     jumpSecrets: Object.assign({}, ...sources.map(({ jumpSecrets }) => jumpSecrets).reverse()),
   };
 }
@@ -139,8 +150,10 @@ export class TunnelService {
     if (!tunnel) return;
     const saved = this.findSaved(hostId);
     if (!saved) return this.remove(tunnel);
-    const former = tunnel.host;
-    tunnel.host = withSecrets(saved, saved, former);
+    const { host: former, saved: formerSaved } = tunnel;
+    // A typed secret only gives way to a new one.
+    const isSameSecret = saved.password === formerSaved.password && saved.passphrase === formerSaved.passphrase;
+    this.setHost(tunnel, saved, withSecrets(saved, ...(isSameSecret ? [former, saved] : [saved, former])));
     forgetFailures(tunnel);
     if (tunnel.link && isSameServer(saved, former)) return this.openForwards(tunnel, tunnel.link);
     this.disconnect(tunnel);
@@ -162,11 +175,16 @@ export class TunnelService {
 
   private prepare(saved: SSHHost, host: SSHHost): Tunnel {
     const tunnel = this.tunnels.get(saved.id) ?? {
-      host: saved, status: 'connecting', link: null, forwards: new Map(), attempt: null, hasWorked: false, failures: 0,
+      host: saved, saved, status: 'connecting', link: null, forwards: new Map(), attempt: null, hasWorked: false, failures: 0,
     };
-    tunnel.host = withSecrets(saved, host, saved, tunnel.host);
+    this.setHost(tunnel, saved, withSecrets(saved, host, saved, tunnel.host));
     this.tunnels.set(saved.id, tunnel);
     return tunnel;
+  }
+
+  private setHost(tunnel: Tunnel, saved: SSHHost, host: SSHHost): void {
+    // What was typed for a jump host is that of its login once it is saved there.
+    Object.assign(tunnel, { saved, host: withCurrentLogin(host, this.resolveHosts()) });
   }
 
   /** Replaces the attempt that is under way. Resolves with false if it is replaced or stopped itself. */

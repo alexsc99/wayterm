@@ -4,6 +4,8 @@ export interface HostCommandRequest {
   runId: string;
   command: string;
   timeoutMs?: number;
+  /** See `SSHConnectOptions`. */
+  isOneOfMany?: boolean;
 }
 
 export interface HostCommandResult {
@@ -17,5 +19,7 @@ export interface HostCommandResult {
   isTimedOut: boolean;
   /** There was more output than is kept; the rest is missing at the end. */
   isTruncated: boolean;
+  /** The login of the connection needed the user, so it does not come back by itself. */
+  neededUser?: boolean;
   durationMs: number;
 }

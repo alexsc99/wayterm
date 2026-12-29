@@ -91,6 +91,11 @@ export class LoginKeys {
     return keys.filter((key) => !own?.getPublicSSH().equals(key.getPublicSSH())).map((key) => this.attempt(key));
   }
 
+  /** Whether the host may be entered with a key at all. */
+  async hasAny(): Promise<boolean> {
+    return (await this.own()).length > 0 || (await this.others()).length > 0;
+  }
+
   /** The agent may still be waiting for the user, who has given up. */
   close(): void {
     for (const agent of this.agents) agent.close();

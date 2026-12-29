@@ -1,9 +1,10 @@
-import type { SSHHost } from '../types';
-import type { BackupResult, BackupSettings } from '../types/backup';
+import type { SavedLogin, SSHHost } from '../types';
+import type { BackupLogin, BackupResult, BackupSettings } from '../types/backup';
 import { serverAddress } from './credentials';
 import { findGroup } from './hostEdit';
 import { folderNames, groupNames } from './hostGroups';
 import { HOST_FOLDERS_STORAGE_KEY, readFolders } from './hostFolders';
+import { MAX_LOGIN_NAME_LENGTH } from './logins';
 import { DEFAULT_SNIPPETS } from './snippets';
 import { DEFAULT_TERMINAL_SETTINGS } from './terminalSettings';
 import { describeForward } from './tunnels';
@@ -25,15 +26,24 @@ export function findPasswordProblem(password: string, repetition: string): strin
 
 export const countHosts = (count: number): string => `${count} ${count === 1 ? 'Host' : 'Hosts'}`;
 
-/** What an import has done with the hosts, one line each. */
-export function describeResult({ added, replaced, kept, completed }: Omit<BackupResult, 'hosts' | 'savedIds'>): string[] {
+/** What an import has done with the hosts, one line each, and with the logins. */
+export function describeResult({ added, replaced, kept, completed, loginCounts }: Omit<BackupResult, 'hosts' | 'savedIds'>): string[] {
   const lines = [
     { count: added, text: 'hinzugefügt' },
     { count: replaced, text: 'durch die Fassung der Datei ersetzt' },
     { count: completed, text: 'um gespeicherte Zugangsdaten ergänzt' },
     { count: kept, text: 'mit Abweichungen unverändert gelassen' },
   ].filter(({ count }) => count > 0).map(({ count, text }) => `${countHosts(count)} ${text}`);
-  return added + replaced + completed > 0 ? lines : ['Deine Hosts sind unverändert', ...lines];
+  const logins = loginCounts ? [
+    { count: loginCounts.added, text: 'hinzugefügt' },
+    { count: loginCounts.replaced, text: 'durch die Fassung der Datei ersetzt' },
+    { count: loginCounts.completed, text: 'um Passwort oder Passphrase ergänzt' },
+    { count: loginCounts.kept, text: 'mit Abweichungen unverändert gelassen' },
+  ].filter(({ count }) => count > 0).map(({ count, text }) => `${count} ${text}`) : [];
+  return [
+    ...(added + replaced + completed > 0 ? lines : ['Deine Hosts sind unverändert', ...lines]),
+    ...(logins.length > 0 ? [`Zugangsdaten: ${logins.join(', ')}`] : []),
+  ];
 }
 
 export const isRecord = (value: unknown): value is Record<string, unknown> =>
@@ -181,6 +191,7 @@ const FIELD_NAMES: Readonly<Record<Exclude<keyof SSHHost, IgnoredField>, string>
   username: 'Benutzer',
   authType: 'Anmeldung',
   keyPath: 'Schlüsseldatei',
+  loginId: 'Zugangsdaten',
   jumpHostId: 'Jump-Host',
   proxyCommand: 'Proxy-Befehl',
   agentForwarding: 'Agent-Weiterleitung',
@@ -198,11 +209,20 @@ const canonical = (value: unknown): string | undefined =>
   JSON.stringify(value, (_key, inner: unknown) =>
     isRecord(inner) ? Object.fromEntries(Object.entries(inner).sort(([a], [b]) => (a < b ? -1 : 1))) : inner);
 
-/** Names of the fields that differ. Secrets and the time of creation do not count. */
-export const differences = (mine: SSHHost, theirs: SSHHost): string[] =>
-  (Object.keys(FIELD_NAMES) as (keyof typeof FIELD_NAMES)[])
+/** They come from the login, if there is one. */
+const LOGIN_FIELDS = ['username', 'authType', 'keyPath'] as const;
+
+const hasSameLoginFields = (a: Pick<SSHHost, (typeof LOGIN_FIELDS)[number]>, b: Pick<SSHHost, (typeof LOGIN_FIELDS)[number]>): boolean =>
+  LOGIN_FIELDS.every((field) => (a[field] || undefined) === (b[field] || undefined));
+
+/** Names of the fields that differ. Secrets and the time of creation do not count, nor does what comes from the same login. */
+export const differences = (mine: SSHHost, theirs: SSHHost): string[] => {
+  const isOwn = mine.loginId === undefined || mine.loginId !== theirs.loginId;
+  return (Object.keys(FIELD_NAMES) as (keyof typeof FIELD_NAMES)[])
+    .filter((field) => isOwn || !(LOGIN_FIELDS as readonly string[]).includes(field))
     .filter((field) => canonical(mine[field]) !== canonical(theirs[field]))
     .map((field) => FIELD_NAMES[field]);
+};
 
 export interface HostPair {
   mine: SSHHost;
@@ -243,6 +263,220 @@ export function compareWithSaved(fileHosts: readonly SSHHost[], savedHosts: read
     }
   }
   return comparison;
+}
+
+// ── Logins that several hosts share ─────────────────────────────────────
+
+const LOGIN_FIELD_NAMES = { name: 'Name', username: 'Benutzer', authType: 'Anmeldung', keyPath: 'Schlüsseldatei' } as const;
+
+export const loginDifferences = (mine: BackupLogin, theirs: BackupLogin): string[] =>
+  (Object.keys(LOGIN_FIELD_NAMES) as (keyof typeof LOGIN_FIELD_NAMES)[])
+    .filter((field) => (mine[field] || undefined) !== (theirs[field] || undefined))
+    .map((field) => LOGIN_FIELD_NAMES[field]);
+
+export interface LoginPair {
+  mine: SavedLogin;
+  theirs: BackupLogin;
+}
+
+export interface LoginComparison {
+  added: BackupLogin[];
+  changed: LoginPair[];
+  same: LoginPair[];
+}
+
+/** What an import of `fileLogins` would mean. Like hosts, they belong together if they have the same id. */
+export function compareLogins(fileLogins: readonly BackupLogin[], savedLogins: readonly SavedLogin[]): LoginComparison {
+  const comparison: LoginComparison = { added: [], changed: [], same: [] };
+  for (const theirs of fileLogins) {
+    const mine = savedLogins.find(({ id }) => id === theirs.id);
+    if (mine) comparison[loginDifferences(mine, theirs).length > 0 ? 'changed' : 'same'].push({ mine, theirs });
+    else comparison.added.push(theirs);
+  }
+  return comparison;
+}
+
+/** A password is for an account, a passphrase for a key. */
+export const hasSameSecret = (a: BackupLogin, b: BackupLogin): boolean =>
+  a.authType === b.authType && (a.authType === 'key' ? a.keyPath === b.keyPath : a.username === b.username);
+
+/** Whether a login has a password or passphrase after the import. `isInFile`: there is one to take over. */
+function hasSecretThen(mine: SavedLogin | undefined, theirs: BackupLogin | undefined, isInFile: boolean, isReplacing: boolean): boolean {
+  const hasMine = mine?.hasSecret === true && !mine.isUnreadable;
+  if (!mine || !theirs) return hasMine || isInFile;
+  if (hasSameSecret(mine, theirs)) return hasMine || isInFile;
+  return isReplacing ? isInFile : hasMine;
+}
+
+export interface ImportOptions {
+  fileHosts: readonly SSHHost[];
+  fileLogins: readonly BackupLogin[];
+  savedHosts: readonly SSHHost[];
+  savedLogins: readonly SavedLogin[];
+  /** Hosts and logins that differ are replaced by those of the file. */
+  isReplacing: boolean;
+  /** Hosts of the file may use logins that are saved here. */
+  mayUseMyLogins: boolean;
+  /** Whether the file has a password or passphrase for the login, and it can be read. */
+  hasFileSecret: (loginId: string) => boolean;
+}
+
+/** A host that would send the password of one of my logins to other servers than before. */
+export interface AskingHost {
+  host: SSHHost;
+  /** The jump hosts to it, the nearest first, as they would be then. */
+  way: SSHHost[];
+  /** The login would be new for this place. */
+  isReceiver: boolean;
+  /** The file changes a jump host in front of it. */
+  isBehind: boolean;
+}
+
+export interface ImportPlan extends BackupComparison {
+  /** My hosts. Those that have got data of their own since their login was lost do not go back to it, nor to a lost jump host. */
+  mine: SSHHost[];
+  asking: AskingHost[];
+  /** Ids of jump hosts that keep their own connection, so the secrets of the file are not for them. */
+  staying: Set<string>;
+}
+
+/** Whether both are the same machine. A private address alone does not tell that, the way to it does. */
+const isSameServer = (a: SSHHost, b: SSHHost): boolean =>
+  a.hostname.toLowerCase() === b.hostname.toLowerCase() && a.port === b.port &&
+  (['jumpHostId', 'proxyCommand'] as const).every((field) => (a[field] || '') === (b[field] || ''));
+
+/** `host` with the address, the way and the login of `my`. */
+function withConnectionOf({ hostname, port, jumpHostId, proxyCommand, username, authType, keyPath, loginId }: SSHHost, host: SSHHost): SSHHost {
+  return { ...host, hostname, port, jumpHostId, proxyCommand, username, authType, keyPath, loginId };
+}
+
+/** Whether a secret that was entered for one may be sent to the other. */
+export const isSameAccount = (a: SSHHost, b: SSHHost): boolean => a.username === b.username && isSameServer(a, b);
+
+/** `host`, whose login may be gone here and come back with the file. Then it only counts if the host has nothing else by now. */
+function withoutLostLogin(host: SSHHost, savedIds: ReadonlySet<string>, fileLogins: ReadonlyMap<string, BackupLogin>): SSHHost {
+  const returning = savedIds.has(host.loginId ?? '') ? undefined : fileLogins.get(host.loginId ?? '');
+  const hasData = returning && (host.password || host.passphrase || !hasSameLoginFields(host, returning));
+  return hasData ? { ...host, loginId: undefined } : host;
+}
+
+/** For every jump host of mine the hosts behind it that use a login, even if that cannot be read at the moment. */
+function findUsersBehind(hosts: ReadonlyMap<string, SSHHost>): Map<string, SSHHost[]> {
+  const users = new Map<string, SSHHost[]>();
+  for (const host of hosts.values()) {
+    if (host.loginId === undefined) continue;
+    // Also if the way is too long or a circle: a change may put the host within reach.
+    const way = new Set([host.id]);
+    for (let hop = hosts.get(host.jumpHostId ?? ''); hop && !way.has(hop.id); hop = hosts.get(hop.jumpHostId ?? '')) {
+      way.add(hop.id);
+      const others = users.get(hop.id);
+      if (others) others.push(host);
+      else users.set(hop.id, [host]);
+    }
+  }
+  return users;
+}
+
+/**
+ * What an import would do with the hosts, for the dialog and for the import itself. A login is only an id in the file, and
+ * whoever has written that may have put mine to a server of theirs, or a jump host of theirs in front of mine. So my logins
+ * stay with the hosts that have them already and still lead to the same place. All others only get them with the consent
+ * of the user, and otherwise the user and secret of the file as data of their own.
+ */
+export function planImport(options: ImportOptions): ImportPlan {
+  const { fileHosts, savedHosts, savedLogins, isReplacing, mayUseMyLogins, hasFileSecret } = options;
+  const fileLogins = new Map(options.fileLogins.map((login) => [login.id, login]));
+  const saved = new Map(savedLogins.map((login) => [login.id, login]));
+  const savedIds = new Set(saved.keys());
+  const isHere = new Set(savedHosts.map(({ id }) => id));
+  const isInFile = new Set(fileHosts.map(({ id }) => id));
+  const mine = savedHosts.map((host) => withoutLostLogin(host, savedIds, fileLogins)).map((host) => {
+    // Its jump host is gone, so it connects directly. The one that comes with the file must not get in between.
+    const isLost = host.loginId !== undefined && !isHere.has(host.jumpHostId ?? '') && isInFile.has(host.jumpHostId ?? '');
+    return isLost ? { ...host, jumpHostId: undefined } : host;
+  });
+  const mineById = new Map(mine.map((host) => [host.id, host]));
+  const known = new Set([...mineById.keys(), ...fileHosts.map(({ id }) => id)]);
+  // An unknown jump host is no other way, because the host connects without one.
+  const isSamePlace = (...hosts: [SSHHost, SSHHost]): boolean => {
+    const [a, b] = hosts.map((host) => (known.has(host.jumpHostId ?? '') ? host : { ...host, jumpHostId: undefined }));
+    return isSameServer(a, b);
+  };
+  const usersBehind = findUsersBehind(mineById);
+  const asking = new Map<string, Omit<AskingHost, 'way'>>();
+  const staying: ImportPlan['staying'] = new Set();
+
+  const fileHostsById = new Map(fileHosts.map((host) => [host.id, host]));
+  /** The jump hosts to `host` if the user allows everything. */
+  const wayTo = (host: SSHHost): SSHHost[] => {
+    const hostOf = (id = ''): SSHHost | undefined => (isReplacing ? fileHostsById.get(id) ?? mineById.get(id) : mineById.get(id) ?? fileHostsById.get(id));
+    const way: SSHHost[] = [];
+    for (let hop = hostOf(host.jumpHostId); hop && hop.id !== host.id && !way.includes(hop); hop = hostOf(hop.jumpHostId)) way.push(hop);
+    return way;
+  };
+
+  /** The login that a host of the file gets here. */
+  const loginOf = (theirs: SSHHost, my: SSHHost | undefined): string | undefined => {
+    const { loginId } = theirs;
+    const isSame = my !== undefined && isSamePlace(my, theirs);
+    // Only a file of a version before 1.17 says nothing about logins.
+    if (loginId === undefined) return fileLogins.size === 0 && isSame && hasSameLoginFields(my, theirs) ? my.loginId : undefined;
+    // If nobody knows the login, only the data tells whether it is the same.
+    if (isSame && my.loginId === loginId && (saved.has(loginId) || fileLogins.has(loginId) || hasSameLoginFields(my, theirs))) return loginId;
+    const [login, theirLogin] = [saved.get(loginId), fileLogins.get(loginId)];
+    if (!login && !theirLogin) return undefined;
+    const hasOwnSecret = isSame && my.username === theirs.username && !savedIds.has(my.loginId ?? '') && !!(my.password || my.passphrase);
+    // It would be lost without a replacement.
+    if (hasOwnSecret && !hasSecretThen(login, theirLogin, hasFileSecret(loginId), isReplacing)) return undefined;
+    if (!login) return loginId;
+    if (!my || isReplacing) asking.set(theirs.id, { isBehind: false, ...asking.get(theirs.id), host: theirs, isReceiver: true });
+    return mayUseMyLogins ? loginId : undefined;
+  };
+
+  /** With the user and key of its login, as they will be after the import. */
+  const withLogin = (host: SSHHost, loginId: string): SSHHost => {
+    const login = (isReplacing ? fileLogins.get(loginId) : undefined) ?? saved.get(loginId) ?? fileLogins.get(loginId);
+    if (!login) return { ...host, loginId };
+    const { username, authType, keyPath } = login;
+    const { keyPath: _keyPath, ...rest } = host;
+    return { ...rest, username, authType, ...(keyPath ? { keyPath } : {}), loginId };
+  };
+
+  const hosts = fileHosts.map((theirs) => {
+    const my = mineById.get(theirs.id);
+    const loginId = loginOf(theirs, my);
+    if (my && isReplacing && !isSamePlace(my, theirs)) {
+      const users = usersBehind.get(my.id) ?? [];
+      for (const host of users) asking.set(host.id, { host, isReceiver: false, ...asking.get(host.id), isBehind: true });
+      // Or the passwords for the hosts behind it would take another way.
+      if (users.length > 0 && !mayUseMyLogins) {
+        staying.add(my.id);
+        const stayed = withConnectionOf(my, theirs);
+        return my.loginId === undefined ? stayed : withLogin(stayed, my.loginId);
+      }
+    }
+    const { loginId: _loginId, ...own } = theirs;
+    return loginId === undefined ? own : withLogin(own, loginId);
+  });
+  return { ...compareWithSaved(hosts, mine), mine, asking: [...asking.values()].map((entry) => ({ ...entry, way: wayTo(entry.host) })), staying };
+}
+
+/** Where a password for the host goes: the address and everything on the way there. */
+export function describeWay({ host, way }: Pick<AskingHost, 'host' | 'way'>): string {
+  const addressOf = ({ hostname, port }: SSHHost): string => `${hostname}:${port}`;
+  const { proxyCommand } = way.at(-1) ?? host;
+  return [host, ...way].map(addressOf).join(' über ') + (proxyCommand ? ` mit dem Proxy-Befehl „${proxyCommand}“` : '');
+}
+
+/** `name`, with a number if there is one like that already. */
+export function uniqueName(name: string, taken: readonly string[]): string {
+  const isTaken = (candidate: string): boolean => taken.some((other) => other.toLocaleLowerCase('de') === candidate.toLocaleLowerCase('de'));
+  // The end of a long name would be cut off, and with it the number.
+  const numbered = (number: number): string => `${name.slice(0, MAX_LOGIN_NAME_LENGTH - ` (${number})`.length)} (${number})`;
+  if (!isTaken(name)) return name;
+  let number = 2;
+  while (isTaken(numbered(number))) number++;
+  return numbered(number);
 }
 
 export interface HostAction {

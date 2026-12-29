@@ -1,5 +1,6 @@
 import { spawn } from 'child_process';
 import fs from 'fs';
+import net from 'net';
 import os from 'os';
 import path from 'path';
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
@@ -9,9 +10,10 @@ import { ServerMonitor } from '../electron/services/ServerMonitor';
 import type { SshLinks } from '../electron/services/SshLinks';
 import type { SSHHost } from '../src/types';
 import type { ContainerAction, ContainerEngine } from '../src/types/monitor';
+import { LOGIN_REQUIRED } from '../src/utils/credentials';
 import { NOBODY_WATCHES, SERVER_UNSUPPORTED } from '../src/utils/serverStatus';
 import { testLinks } from './helpers/links';
-import { startSshServer, testHost } from './helpers/sshTestServer';
+import { secondFactor, startSshServer, testHost } from './helpers/sshTestServer';
 
 const watching = vi.hoisted(() => ({ isShown: true, isLocked: false }));
 vi.mock('electron', () => ({
@@ -392,5 +394,49 @@ printf 'eins\\n'; printf '\\033[31mzwei\\033[0m\\n' >&2; printf 'drei ohne Ende'
     }
     await expect(monitor.containerAction(host, 'docker', ID, 'rm -f' as ContainerAction)).rejects.toThrow('Diese Aktion gibt es nicht.');
     expect(scripts).toHaveLength(0);
+  });
+});
+
+describe('for the dashboard', () => {
+  const quietly = { automatic: true, loginTimeoutMs: 300 };
+
+  it('gives up a login that takes too long', async () => {
+    const sockets: net.Socket[] = [];
+    const silent = net.createServer((socket) => sockets.push(socket.resume()));
+    await new Promise<void>((resolve) => silent.listen(0, '127.0.0.1', resolve));
+    onTestFinished(() => {
+      sockets.forEach((socket) => socket.destroy());
+      silent.close();
+    });
+    const host = testHost((silent.address() as net.AddressInfo).port);
+    await expect(monitor.status(host, quietly)).rejects.toThrow('Der Server hat nicht rechtzeitig geantwortet.');
+    // Nothing is left of it.
+    await vi.waitFor(() => expect(sockets.every((socket) => socket.destroyed || socket.readableEnded)).toBe(true), { timeout: 3000 });
+  });
+
+  it('lets a command go on that has begun in time', async () => {
+    const host = await start({ rewrite: (script) => `/bin/sleep 0.6\n${script}` });
+    expect(await monitor.status(host, quietly)).not.toHaveProperty('neededUser');
+  });
+
+  it('knows whose login needs the user, and leaves them alone', async () => {
+    const { auth, attempts } = secondFactor({ steps: [{ prompt: 'Code: ', answer: '123' }] });
+    const server = await startSshServer({ auth, session: shell({}) });
+    onTestFinished(server.stop);
+    const host = testHost(server.port);
+    await expect(monitor.status(host, { ...quietly, neededUserBefore: true })).rejects.toThrow(LOGIN_REQUIRED);
+    expect(attempts).toEqual([]);
+
+    const answering = testLinks(undefined, { answers: ({ phase }) => (phase === 'question' ? { kind: 'answers', answers: ['123'] } : undefined) });
+    const own = new RemoteCommands(answering.links);
+    onTestFinished(() => {
+      own.closeAll();
+      answering.links.closeAll();
+    });
+    const asked = new ServerMonitor(own, SYSTEM_PATH);
+    expect(await asked.status(host, { automatic: false })).toMatchObject({ neededUser: true });
+    // The open connection is enough from now on.
+    expect(await asked.status(host, { ...quietly, neededUserBefore: true })).toMatchObject({ neededUser: true });
+    expect(answering.shown.filter(({ phase }) => phase === 'question')).toHaveLength(1);
   });
 });

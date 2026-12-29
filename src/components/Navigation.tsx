@@ -1,9 +1,9 @@
 import React, { useState, useEffect } from 'react';
 import { version as appVersion } from '../../package.json';
-import { Server, Terminal, FolderGit2, Send, ListChecks, Key, Plus, Cable, PanelLeftClose, Palette } from 'lucide-react';
+import { Server, Terminal, FolderGit2, Send, LayoutDashboard, ListChecks, Key, Plus, Cable, PanelLeftClose, Palette } from 'lucide-react';
 import { IS_WINDOWS, SYSTEM_WORDS } from '../utils/platform';
 import { shortcutName } from '../utils/shortcuts';
-export type ActiveTab = 'hosts' | 'terminal' | 'sftp' | 'scp' | 'commands' | 'keys';
+export type ActiveTab = 'dashboard' | 'hosts' | 'terminal' | 'sftp' | 'scp' | 'commands' | 'keys';
 
 interface NavigationProps {
   currentTab: ActiveTab;
@@ -51,6 +51,12 @@ export const Navigation: React.FC<NavigationProps> = ({
     };
   }, []);
   const tabs = [
+    {
+      id: 'dashboard' as ActiveTab,
+      label: 'Dashboard',
+      description: 'Auslastung aller Server',
+      icon: LayoutDashboard,
+    },
     {
       id: 'hosts' as ActiveTab,
       label: 'Hosts',

@@ -2,13 +2,14 @@ import { Client } from 'ssh2';
 import { Duplex } from 'stream';
 import { SSHHost } from '../../src/types';
 import {
-  isAuthError, isHostKeyError, isLoginCancelled, isLoginRejected, isLoginRequired, jumpHostErrorPrefix, LOGIN_CANCELLED,
+  isAuthError, isHostKeyError, isLoginCancelled, isLoginHeldBack, isLoginRejected, isLoginRequired, jumpHostErrorPrefix, LOGIN_CANCELLED,
   LOGIN_REQUIRED, PASSWORD_MISSING, serverAddress, withJumpSecrets,
 } from '../../src/utils/credentials';
 import { HostKeyVerifier } from './HostKeyVerifier';
 import { LoginKeys } from './keyLogin';
 import { LoginDialogs } from './LoginDialogs';
 import { Channel, SharedConnection, SshLink } from './SharedConnection';
+import { SHARED_PASSWORD_TIMING, SharedPasswords } from './SharedPasswords';
 import { agentSocket } from './agentSocket';
 import { ForwardedAgent } from './sshAgent';
 import {
@@ -20,6 +21,7 @@ export type { SshLink } from './SharedConnection';
 
 const TIMING = {
   ...CONNECTION_TIMING,
+  ...SHARED_PASSWORD_TIMING,
   /** A login that is shared outlives its last user by this time. */
   lingerMs: 10 * 60_000,
   /** A server that sends nothing at all for this time after a request is out of reach, e.g. because the Mac was asleep. */
@@ -31,6 +33,10 @@ export interface ConnectOptions {
   automatic?: boolean;
   /** Known from an earlier run of the app: some login on the way needed the user. */
   neededUserBefore?: boolean;
+  /** Started together with others: a password that they share has to be right on one server before all of them get it. */
+  isOneOfMany?: boolean;
+  /** Aborted as soon as the user wants exactly this connection. From then on it does not wait for others with the same password. */
+  hurry?: AbortSignal;
   signal?: AbortSignal;
   /** Something to show while connecting takes long. */
   onHint?: (text: string) => void;
@@ -40,8 +46,11 @@ interface SshLinksOptions {
   hostKeyVerifier: HostKeyVerifier;
   resolveHosts: () => SSHHost[];
   dialogs: LoginDialogs;
-  /** The user has logged in somewhere, so whoever waits for them can try again. */
-  onLogin: () => void;
+  /**
+   * The user has logged in somewhere, so whoever waits for them can try again. `isReleased`: a password that was held back
+   * has turned out to be right.
+   */
+  onLogin: (isReleased: boolean) => void;
 }
 
 /** What is known about the logins with one identity. */
@@ -50,6 +59,8 @@ interface Account {
   outcome?: LoginOutcome;
   /** Counts the logins that have worked. What an older attempt finds out is not true any more. */
   successes: number;
+  /** Passwords and passphrases of the last one, with those of the way. */
+  workingSecrets?: string;
   /** Repeating them on our own could lock the account. */
   refusedPasswords: Set<string>;
   /** Even a fresh connection gets no session, so another login would be in vain. */
@@ -62,6 +73,10 @@ interface Account {
 interface Login {
   account: Account;
   isAutomatic: boolean;
+  isOneOfMany: boolean;
+  /** Hosts that it logs in to, the last one at the end. */
+  hops: SSHHost[];
+  hurry: AbortController;
   secrets: string;
   result: PromiseWithResolvers<SharedConnection>;
   waiting: number;
@@ -81,6 +96,20 @@ const identityOf = (hops: SSHHost[]): string => JSON.stringify(hops.map((hop) =>
 
 const secretsOf = (hops: SSHHost[]): string => JSON.stringify(hops.map(({ password, passphrase }) => [password, passphrase]));
 
+/** Whether the user wants exactly this connection. */
+const isUrgent = ({ automatic, isOneOfMany, hurry }: ConnectOptions): boolean => hurry?.aborted ?? !(automatic || isOneOfMany);
+
+/** `hurry` begins at the latest when that of `options` does. */
+function follow(hurry: AbortController, options: ConnectOptions): void {
+  if (isUrgent(options)) hurry.abort();
+  else options.hurry?.addEventListener('abort', () => hurry.abort(), { once: true });
+}
+
+const whenAborted = (signal: AbortSignal): Promise<void> => new Promise((resolve) => {
+  if (signal.aborted) resolve();
+  else signal.addEventListener('abort', () => resolve(), { once: true });
+});
+
 const lacksPassword = (host: SSHHost): boolean => host.authType === 'password' && !host.password;
 
 /**
@@ -94,11 +123,15 @@ export class SshLinks {
   private isEndingUnused = false;
   private readonly accounts = new Map<string, Account>();
   private readonly running = new Set<Login>();
+  private readonly sharedPasswords: SharedPasswords;
   private isShutDown = false;
+  /** What `onLogin` will be told in a moment. */
+  private report?: { isReleased: boolean };
   private readonly timing: typeof TIMING;
 
   constructor(private readonly options: SshLinksOptions, timing: Partial<typeof TIMING> = {}) {
     this.timing = { ...TIMING, ...timing };
+    this.sharedPasswords = new SharedPasswords(() => this.reportLogin(true), this.timing);
   }
 
   /** The same for all hosts that log in to the same account, on the same server and way. */
@@ -117,6 +150,30 @@ export class SshLinks {
       const { link, channel } = await this.openChannel(this.route(host), host, options, start, true);
       return { link, session: channel };
     });
+  }
+
+  /** The user waits for a login to `host` that others have started. */
+  hurry(host: SSHHost): void {
+    const hops = this.route(host);
+    const account = this.accountOf(hops);
+    for (const login of this.running) if (login.account === account && login.secrets === secretsOf(hops)) login.hurry.abort();
+  }
+
+  /** See `LoginProof`. */
+  countLogins(host: SSHHost): number {
+    const hops = this.route(host);
+    const { workingSecrets, successes } = this.accountOf(hops);
+    return workingSecrets === secretsOf(hops) ? successes : 0;
+  }
+
+  /** Whether several servers have refused this password of a saved login, and none is known where it is right. */
+  isWrongPassword(account: Pick<SSHHost, 'username' | 'password'>): boolean {
+    return this.sharedPasswords.isWrong(account);
+  }
+
+  /** Whether this password, typed at `time`, is known to be right. A login that has worked does not tell that: perhaps a key was enough. */
+  isPasswordProven(account: Pick<SSHHost, 'username' | 'password'>, time: number): boolean {
+    return this.sharedPasswords.isProven(account, time);
   }
 
   /** The window is gone: ends the logins that it has started. */
@@ -154,7 +211,7 @@ export class SshLinks {
       return await connect();
     } catch (error) {
       const { message } = error as Error;
-      const isForUser = isLoginCancelled(message) || (isAuthError(message) && !isLoginRejected(message));
+      const isForUser = isLoginCancelled(message) || (isAuthError(message) && !isLoginRejected(message) && !isLoginHeldBack(message));
       throw automatic && isForUser ? new Error(LOGIN_REQUIRED) : error;
     }
   }
@@ -184,13 +241,21 @@ export class SshLinks {
   private async open(hops: SSHHost[], target: SSHHost, options: ConnectOptions, isForSession = false): Promise<{ connection: SharedConnection; link: SshLink; isNew: boolean }> {
     const account = this.accountOf(hops);
     let hasJustWorked = false;
+    let isSuperseded = false;
     for (;;) {
       if (options.signal?.aborted) throw abortError(options.signal);
       const existing = this.findConnection(hops, isForSession);
       if (existing) return { connection: existing, link: existing.link(), isNew: false };
       const { awaited, successes } = account;
+      // One with a shared password may have to wait until others have tried that out. This does not concern whoever has another
+      // password, or data of their own.
+      const isPatient = awaited !== undefined && !awaited.hurry.signal.aborted;
+      const isElsewhere = isPatient && !isSuperseded && (awaited.secrets === secretsOf(hops)
+        ? SharedPasswords.concerns(awaited.hops.at(-1)!) && !SharedPasswords.concerns(hops.at(-1)!)
+        : awaited.hops.some(SharedPasswords.concerns));
       // The user should not have to wait for an attempt that may not ask them.
-      const isJoining = awaited !== undefined && (options.automatic || !awaited.isAutomatic);
+      const isJoining = awaited !== undefined && (options.automatic || !awaited.isAutomatic) && !isElsewhere;
+      if (isJoining) follow(awaited.hurry, options);
       const login = isJoining ? awaited : this.startLogin(hops, target, options, hasJustWorked);
       try {
         const connection = await this.waitFor(login, options);
@@ -202,6 +267,7 @@ export class SshLinks {
         const isPasswordOfOthers = isJoining && isAuthError(message) && login.secrets !== secretsOf(hops);
         const isOutdated = isLoginRequired(message) && account.successes !== successes;
         if (!isPasswordOfOthers && !isOutdated && !(error instanceof Superseded)) throw error;
+        isSuperseded = error instanceof Superseded;
       }
     }
   }
@@ -234,17 +300,22 @@ export class SshLinks {
   }
 
   /** Starts a login unless it is clear beforehand that it would fail. `hasJustWorked`: that of somebody else has, a moment ago. */
-  private startLogin(hops: SSHHost[], target: SSHHost, { automatic = false, neededUserBefore = false }: ConnectOptions, hasJustWorked: boolean): Login {
+  private startLogin(hops: SSHHost[], target: SSHHost, options: ConnectOptions, hasJustWorked: boolean): Login {
+    const { automatic = false, neededUserBefore = false, isOneOfMany = false } = options;
     if (this.isShutDown) throw new Error(LOGIN_CANCELLED);
     this.requirePasswords(hops);
     const account = this.accountOf(hops);
-    const { password } = hops.at(-1)!;
+    const host = hops.at(-1)!;
+    const { password } = host;
     if (automatic) {
       const isJumpKnown = hops.some((_, index) => index > 0 && this.accountOf(hops.slice(0, index)).outcome === 'user');
       // Without a jump host there is no doubt whose login it was, and the others can know it as well.
       if (neededUserBefore && hops.length === 1) account.outcome ??= 'user';
       const needsUser = account.outcome ? account.outcome === 'user' : neededUserBefore && !isJumpKnown;
-      if (needsUser || (password && account.refusedPasswords.has(password))) throw new Error(LOGIN_REQUIRED);
+      const isRefused = password !== undefined && account.refusedPasswords.has(password);
+      const veto = isRefused ? this.sharedPasswords.veto(host, identityOf(hops)) : undefined;
+      // That others have refused it as well says more than that the user is needed.
+      if (needsUser || isRefused) throw veto && isLoginHeldBack(veto.message) ? veto : new Error(LOGIN_REQUIRED);
     }
 
     const result = Promise.withResolvers<SharedConnection>();
@@ -252,8 +323,10 @@ export class SshLinks {
     const controller = new AbortController();
     const { signal } = controller;
     const login: Login = {
-      account, isAutomatic: automatic, secrets: secretsOf(hops), result, waiting: 0, usersWaiting: 0, hints: new Set(), controller,
+      account, isAutomatic: automatic, isOneOfMany, hops, hurry: new AbortController(),
+      secrets: secretsOf(hops), result, waiting: 0, usersWaiting: 0, hints: new Set(), controller,
     };
+    follow(login.hurry, options);
     this.running.add(login);
     // As long as nobody knows whether the user is needed, one login goes ahead: one dialog, one message on the phone. An
     // automatic one with a password always does, because that may be outdated by now: one failed attempt.
@@ -336,14 +409,22 @@ export class SshLinks {
 
   private async connectHop(login: Login, hops: SSHHost[], target: SSHHost, user: LoginUser, neededUserBefore: boolean): Promise<SharedConnection> {
     const host = hops.at(-1)!;
-    const { account, isAutomatic: automatic, controller: { signal } } = login;
+    const { account, isAutomatic: automatic, isOneOfMany, hurry: { signal: hurry }, controller: { signal } } = login;
     const { successes } = account;
     const { timing } = this;
+    const server = identityOf(hops);
+    const getVeto = (): Error | undefined => (hurry.aborted ? undefined : this.sharedPasswords.veto(host, server));
     const keys = new LoginKeys(host);
     // A missing passphrase should not cost a connection.
     if (host.authType === 'key') await keys.own();
+    // Nor should a password that the server would not get, unless a key may do.
+    if (getVeto() && !(await Promise.race([keys.hasAny(), whenAborted(hurry)]))) {
+      // An ssh-agent may take its time, and the user may have chosen this server in the meantime.
+      const veto = getVeto();
+      if (veto) throw veto;
+    }
     const { link: jump, channel: sock } = hops.length > 1
-      ? await this.openThroughJump(hops.slice(0, -1), host, target, { automatic, neededUserBefore, signal, onHint: user.hint })
+      ? await this.openThroughJump(hops.slice(0, -1), host, target, { automatic, neededUserBefore, isOneOfMany, hurry, signal, onHint: user.hint })
       : { link: null, channel: await openTransport(host, automatic ? timing.automaticProxyMs : timing.proxyMs, signal) };
     const socketPath = agentSocket();
     const agent = socketPath ? new ForwardedAgent(socketPath) : undefined;
@@ -354,15 +435,23 @@ export class SshLinks {
         user,
         formerOutcome: account.outcome ?? (neededUserBefore ? 'user' : undefined),
         automatic,
+        veto: getVeto,
+        waitForTurn: async () => {
+          // One of its own that comes back by itself proves nothing for a login that happens to have the same.
+          const isHop = host.id !== target.id;
+          if (!SharedPasswords.concerns(host)) return automatic ? undefined : this.sharedPasswords.observe(host, server, isHop);
+          return this.sharedPasswords.waitForTurn(host, server, hurry, isHop);
+        },
         agent,
         timing,
         signal,
         onSuccess: (client, outcome) => {
           account.outcome = outcome;
           account.successes++;
+          account.workingSecrets = login.secrets;
           if (host.password) account.refusedPasswords.delete(host.password);
           return this.add(login, {
-            identity: identityOf(hops),
+            identity: server,
             client,
             sock,
             agent,
@@ -378,7 +467,7 @@ export class SshLinks {
       const { message } = error as Error;
       if (host.password && isLoginRejected(message)) account.refusedPasswords.add(host.password);
       if (account.successes === successes) {
-        if (isLoginRequired(message) && !isHostKeyError(message)) account.outcome = 'user';
+        if (isLoginRequired(message) && !isHostKeyError(message) && !isLoginHeldBack(message)) account.outcome = 'user';
         // The network may be to blame this time, but not twice.
         else if (error instanceof NoAnswer && account.outcome === 'plain') account.outcome = undefined;
       }
@@ -410,11 +499,22 @@ export class SshLinks {
       for (const other of this.running) if (other !== login && other.account === login.account) other.controller.abort(new Superseded());
     }
     // After everybody who has waited for it has got hold of it.
-    setImmediate(() => {
-      connection.endIfUnused();
-      if (!login.isAutomatic || outcome === 'user') this.options.onLogin();
-    });
+    setImmediate(() => connection.endIfUnused());
+    if (!login.isAutomatic || outcome === 'user') this.reportLogin(false);
     return connection;
+  }
+
+  /** A moment later, and once if there are two reasons for it. */
+  private reportLogin(isReleased: boolean): void {
+    if (this.report) {
+      this.report.isReleased ||= isReleased;
+      return;
+    }
+    const report = (this.report = { isReleased });
+    setImmediate(() => {
+      this.report = undefined;
+      this.options.onLogin(report.isReleased);
+    });
   }
 
   /** Stream to `host` through the jump hosts before it. */

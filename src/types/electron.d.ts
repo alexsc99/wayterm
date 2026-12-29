@@ -13,14 +13,20 @@ import {
   SerialConfig,
   SSHConnectOptions,
   SSHConnectResult,
+  AssignmentLoss,
+  LoginChange,
   LoginDialogState,
+  LoginEdit,
+  LoginProof,
   LoginReply,
+  LoginSecret,
+  SavedLogin,
   TunnelState,
   WindowAppearance,
 } from './index';
 import type { BackupApplyOptions, BackupExportOptions, BackupPreview, BackupResult } from './backup';
 import type { HostCommandRequest, HostCommandResult } from './hostCommand';
-import type { ContainerAction, ContainerEngine, ContainerList, ServerStatus, SystemLoad } from './monitor';
+import type { ContainerAction, ContainerEngine, ContainerList, ServerStatus, StatusRequest, SystemLoad } from './monitor';
 
 declare global {
   interface Window {
@@ -36,6 +42,20 @@ declare global {
       saveHosts: (hosts: SSHHost[]) => Promise<SSHHost[]>;
       deleteHost: (id: string) => Promise<SSHHost[]>;
       getSSHConfigHosts: () => Promise<SSHConfigHost[]>;
+
+      // Logins that several hosts share
+      /** Rejects if their file is damaged. The hosts then go on without them. */
+      getLogins: () => Promise<SavedLogin[]>;
+      /** Creates or changes one. `id`: of the saved login. */
+      saveLogin: (edit: LoginEdit) => Promise<LoginChange & { id: string }>;
+      /** `isUnproven`: nothing was saved, because the server has let the user in without the password, which may be wrong. */
+      saveLoginSecret: (secret: LoginSecret & { typedAt: number }) => Promise<LoginChange & { isUnproven?: boolean }>;
+      /** Its hosts keep a copy of the data as their own. */
+      deleteLogin: (id: string) => Promise<LoginChange>;
+      /** Whether several servers have refused its password, and none is known where it is right. */
+      isLoginWrong: (id: string) => Promise<boolean>;
+      /** What these hosts would lose if they got the login. */
+      getAssignmentLosses: (loginId: string, hostIds: string[]) => Promise<AssignmentLoss[]>;
 
       // Backup of hosts and settings
       /** Asks for the place of the file. Null if the user has cancelled. */
@@ -93,12 +113,14 @@ declare global {
       // Servers without a terminal. All of them reject like `connectSSH` if the login fails (`withCredentials`).
       /** Logs in and out again. `cancelHostCommand(runId)` ends it. */
       testLogin: (host: SSHHost, runId: string) => Promise<void>;
+      /** About just the passwords and passphrases of `host` and those typed for the way. */
+      getLoginProof: (host: SSHHost) => Promise<LoginProof>;
       runHostCommand: (host: SSHHost, request: HostCommandRequest) => Promise<HostCommandResult>;
       cancelHostCommand: (runId: string) => void;
       /** For the status bar: never asks the user for anything (`isLoginRequired`). */
       getServerLoad: (host: SSHHost) => Promise<SystemLoad>;
       /** `automatic`: not asked for by the user, see `SSHConnectOptions`. */
-      getServerStatus: (host: SSHHost, options: { automatic: boolean }) => Promise<ServerStatus>;
+      getServerStatus: (host: SSHHost, options: StatusRequest) => Promise<ServerStatus>;
       listContainers: (host: SSHHost, options: { automatic: boolean }) => Promise<ContainerList>;
       getContainerLogs: (host: SSHHost, engine: ContainerEngine, containerId: string, lines: number) => Promise<string>;
       runContainerAction: (host: SSHHost, engine: ContainerEngine, containerId: string, action: ContainerAction) => Promise<void>;
@@ -107,8 +129,11 @@ declare global {
       /** All open dialogs, after every change. */
       onLoginDialogs: (callback: (dialogs: LoginDialogState[]) => void) => () => void;
       answerLogin: (id: number, step: number, reply: LoginReply) => void;
-      /** The user has logged in somewhere: tabs that wait for them can try again on their own. */
-      onLoginSucceeded: (callback: () => void) => () => void;
+      /**
+       * The user has logged in somewhere: tabs that wait for them can try again on their own. `isReleased`: a password that
+       * was held back has turned out to be right.
+       */
+      onLoginSucceeded: (callback: (isReleased: boolean) => void) => () => void;
 
       // Port forwards
       listTunnels: () => Promise<TunnelState[]>;

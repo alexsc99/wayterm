@@ -6,6 +6,7 @@ import {
   Edit2,
   FolderGit2,
   FolderInput,
+  IdCard,
   Key,
   KeyRound,
   Lock,
@@ -29,6 +30,8 @@ interface HostCardProps {
   /** The saved host that `jumpHostId` stands for, if it still exists. */
   jumpHost?: SSHHost;
   keyName: string;
+  /** Name of the saved login it uses. */
+  loginName?: string;
   hasTunnel: boolean;
   isSelected: boolean;
   /** Some host is selected: all cards show their checkbox. */
@@ -64,6 +67,7 @@ export const HostCard: React.FC<HostCardProps> = ({
   host,
   jumpHost,
   keyName,
+  loginName,
   hasTunnel,
   isSelected,
   isSelecting,
@@ -90,6 +94,9 @@ export const HostCard: React.FC<HostCardProps> = ({
   const name = hostName(host);
   const address = `${host.username}@${host.hostname}:${host.port}`;
   const forwards = host.portForwards ?? [];
+  const lacksPassword = host.authType === 'password' && !host.password;
+  const method = host.authType === 'key' ? `Key: ${keyName}` : lacksPassword ? 'Passwortabfrage bei Verbindung' : 'Passwort gespeichert';
+  const MethodIcon = loginName !== undefined ? IdCard : host.authType === 'key' ? Key : Lock;
 
   return (
     <div
@@ -159,17 +166,17 @@ export const HostCard: React.FC<HostCardProps> = ({
               </span>
             </div>
             <div className="text-xs text-zinc-500 mt-1 flex items-center gap-2">
-              {host.authType === 'key' ? (
-                <span className="flex items-center gap-1 text-emerald-300 truncate">
-                  <Key className="w-3 h-3 shrink-0" />
-                  <span className="truncate">Key: {keyName}</span>
+              <span
+                title={loginName !== undefined ? `Zugangsdaten „${loginName}“ · ${method}` : undefined}
+                className={`flex items-center gap-1 truncate ${
+                  lacksPassword ? 'text-amber-300' : host.authType === 'key' ? 'text-emerald-300' : 'text-zinc-400'
+                }`}
+              >
+                <MethodIcon className="w-3 h-3 shrink-0" />
+                <span className="truncate">
+                  {loginName === undefined ? method : `${loginName}${lacksPassword ? ' · Passwort fehlt' : ''}`}
                 </span>
-              ) : (
-                <span className={`flex items-center gap-1 truncate ${host.password ? 'text-zinc-400' : 'text-amber-300'}`}>
-                  <Lock className="w-3 h-3 shrink-0" />
-                  <span className="truncate">{host.password ? 'Passwort gespeichert' : 'Passwortabfrage bei Verbindung'}</span>
-                </span>
-              )}
+              </span>
             </div>
             {(host.jumpHostId || host.proxyCommand || host.agentForwarding || forwards.length > 0) && (
               <div className="mt-1.5 flex items-center gap-1.5 flex-wrap">
@@ -354,8 +361,8 @@ export const HostCard: React.FC<HostCardProps> = ({
             onDoubleClick={stopPropagation}
             aria-haspopup="menu"
             aria-expanded={isMenuOpen}
-            aria-label={`Ordner von ${name} ändern`}
-            title="In einen Ordner verschieben"
+            aria-label={`Ordner oder Zugangsdaten von ${name} ändern`}
+            title="In einen Ordner verschieben, Zugangsdaten zuweisen"
             className="p-1.5 hover:bg-zinc-800 rounded-lg text-zinc-400 hover:text-zinc-200 transition-colors"
           >
             <FolderInput className="w-4 h-4" />

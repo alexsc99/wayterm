@@ -28,12 +28,18 @@ export const filterChoices = (hosts: readonly SSHHost[]): { id: HostFilter; labe
     .filter(({ isHiddenWhenEmpty, count }) => count > 0 || !isHiddenWhenEmpty)
     .map(({ id, label, count }) => ({ id, label, count }));
 
-/** Hosts that match the filter and have the searched text in their name, address, user, port or folder. */
-export function filterHosts(hosts: readonly SSHHost[], filter: HostFilter, query: string): SSHHost[] {
+/**
+ * Hosts that match the filter and have the searched text in their name, address, user, port or folder. `loginNames`: names
+ * of the saved logins by id, where they can be searched as well.
+ */
+export function filterHosts(
+  hosts: readonly SSHHost[], filter: HostFilter, query: string, loginNames?: ReadonlyMap<string, string>
+): SSHHost[] {
   const text = query.toLowerCase().trim();
   return hosts.filter(
     (host) =>
       FILTERS[filter](host) &&
-      [host.label, host.hostname, host.username, String(portOf(host)), host.group].some((value) => value?.toLowerCase().includes(text))
+      [host.label, host.hostname, host.username, String(portOf(host)), host.group, loginNames?.get(host.loginId ?? '')]
+        .some((value) => value?.toLowerCase().includes(text))
   );
 }
